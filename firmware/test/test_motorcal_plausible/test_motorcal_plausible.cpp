@@ -16,18 +16,19 @@ void test_the_reference_unit_is_plausible() {
 }
 
 // Entity's machine 24, 2026-12-02: passing units measured k up to 90 (the old
-// limit) and a free-running unit, faster than its neighbours by about 15 %,
-// failed every run. Its k lies above 90; a slope of 150 counts/s per duty is
-// still a sound measurement of a quick, light fader.
+// limit), and a free-running unit, faster than its neighbours, failed every
+// run. Under the raised bound it characterised at bd 113, k 93, vjump 1952
+// (falling). 150 leaves room for quicker units still.
 void test_a_fast_light_fader_is_plausible() {
-  TEST_ASSERT_TRUE(motorcal_run_plausible(60, 104, 1639));
-  TEST_ASSERT_TRUE(motorcal_run_plausible(60, 150, 1639));
+  TEST_ASSERT_TRUE(motorcal_run_plausible(113, 93, 1952));
+  TEST_ASSERT_TRUE(motorcal_run_plausible(113, 150, 1952));
 }
 
-// Above the new limit the two-point fit is no longer believable: at 150 the
-// dwell B speed already sits near the plant's 8000 counts/s ceiling.
-void test_a_slope_beyond_the_plant_is_rejected() {
-  TEST_ASSERT_FALSE(motorcal_run_plausible(60, 151, 1639));
+// Above 150 the fit is taken as broken. A unit that quick would need more
+// travel than a 60 mm fader gives for the two dwells, so the edge abort
+// already stops it first; the bound guards against a glitched fit.
+void test_a_slope_beyond_the_bound_is_rejected() {
+  TEST_ASSERT_FALSE(motorcal_run_plausible(113, 151, 1952));
 }
 
 void test_the_other_bounds_still_reject() {
@@ -42,7 +43,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_the_reference_unit_is_plausible);
   RUN_TEST(test_a_fast_light_fader_is_plausible);
-  RUN_TEST(test_a_slope_beyond_the_plant_is_rejected);
+  RUN_TEST(test_a_slope_beyond_the_bound_is_rejected);
   RUN_TEST(test_the_other_bounds_still_reject);
   return UNITY_END();
 }

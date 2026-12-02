@@ -55,9 +55,10 @@ for production purposes.
   machine 24, 2026-12-02) healthy units characterised at `k` 83-90, one of
   them exactly 90 after two failed attempts, and a free-running unit about
   15 % faster than its neighbours failed every run and stayed
-  uncharacterised. Above 150 the two-point fit's dwell B speed would sit at
-  the plant's ~8000 counts/s ceiling, so the fit stops being believable
-  there. Nothing else changes: `apply_motor_calibration()` already clamps the
+  uncharacterised; under 1.12 it characterised at once with `k` 93 (falling).
+  150 is a margin, not a physical limit: a unit that quick would run out of
+  travel on a 60 mm fader during the dwells, so the edge abort stops it
+  first, and the bound remains a guard against a glitched fit. Nothing else changes: `apply_motor_calibration()` already clamps the
   averaged `k` to the same bound, and every gain product stays in range for
   smaller `1/k`. The per-run check moved to `firmware/src/motorcal_plausible.h`
   with host tests (`test_motorcal_plausible`). Same size as 1.11 (14 844 of
