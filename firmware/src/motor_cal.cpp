@@ -17,6 +17,7 @@
 
 #include "motor_cal.h"
 #include "motor_control.h"
+#include "motorcal_plausible.h"
 
 MotorCalData motor_cal = {0, {0, 0}, {0, 0}, {0, 0}};
 
@@ -69,14 +70,9 @@ MotorCalData motor_cal = {0, {0, 0}, {0, 0}, {0, 0}};
 #define MOTORCAL_PARK_TIMEOUT (2500)     // ms
 #define MOTORCAL_EDGE_MARGIN (25)        // abort if a run gets this close to an end
 
-// Plausibility bounds - outside these, the measurement (not the fader) is
-// wrong, so fall back to the compiled defaults.
-#define MOTORCAL_BD_MIN (10)
-#define MOTORCAL_BD_MAX (180)
-#define MOTORCAL_K_MIN (8)
-#define MOTORCAL_K_MAX (90)
-#define MOTORCAL_VJUMP_MIN (100)
-#define MOTORCAL_VJUMP_MAX (4000)
+// Plausibility bounds (MOTORCAL_*_MIN/MAX) are in motorcal_plausible.h -
+// outside them the measurement (not the fader) is wrong, so fall back to the
+// compiled defaults.
 
 static uint32_t self_calibration_start = 0;
 static uint8_t self_calibration_stage = 0;
@@ -370,9 +366,7 @@ MotorCalResult motorcal_tick(uint32_t now, uint16_t adc_raw) {
           int16_t bd = motorcal_bd;
           int16_t vjump = motorcal_vjump;
           uint8_t idx = (dir > 0) ? MOTORCAL_RISING : MOTORCAL_FALLING;
-          if (bd >= MOTORCAL_BD_MIN && bd <= MOTORCAL_BD_MAX &&
-              k >= MOTORCAL_K_MIN && k <= MOTORCAL_K_MAX &&
-              vjump >= MOTORCAL_VJUMP_MIN && vjump <= MOTORCAL_VJUMP_MAX) {
+          if (motorcal_run_plausible(bd, k, vjump)) {
             motorcal_bd_sum[idx] += bd;
             motorcal_k_sum[idx] += k;
             if ((uint16_t)vjump > motorcal_vjump_max[idx]) {
