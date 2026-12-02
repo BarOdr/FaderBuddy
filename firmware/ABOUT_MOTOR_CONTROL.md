@@ -735,7 +735,7 @@ there for 40 ms taking the peak speed, which is `vjump`, then dwells at `bd+25`
 and `bd+50` for 100 ms each, averaging the tail of each hold. The two dwell
 speeds give a two-point fit for `k`. Runs alternate direction so each starts
 where the last ended, two passes per direction, averaged. Anything implausible
-(`bd` outside 10..180, `k` outside 8..90, a run reaching the calibrated ends)
+(`bd` outside 10..180, `k` outside 8..150, a run reaching the calibrated ends)
 discards the whole characterisation and keeps the compiled-in defaults - a
 half-measured fader is worse than an un-measured one.
 

@@ -49,6 +49,19 @@ for production purposes.
 
 ### Unreleased
 
+- **Firmware 1.12: the characterisation accepts `k` up to 150 (was 90).**
+  The bound was set on the reference unit (`k` 29) with room to spare, but
+  quick, light faders measure far higher: on a 24-fader build (Entity's
+  machine 24, 2026-12-02) healthy units characterised at `k` 83-90, one of
+  them exactly 90 after two failed attempts, and a free-running unit about
+  15 % faster than its neighbours failed every run and stayed
+  uncharacterised. Above 150 the two-point fit's dwell B speed would sit at
+  the plant's ~8000 counts/s ceiling, so the fit stops being believable
+  there. Nothing else changes: `apply_motor_calibration()` already clamps the
+  averaged `k` to the same bound, and every gain product stays in range for
+  smaller `1/k`. The per-run check moved to `firmware/src/motorcal_plausible.h`
+  with host tests (`test_motorcal_plausible`). Same size as 1.11 (14 844 of
+  14 846 bytes usable in `fb_app_only`).
 - **Firmware 1.11: a held bus is released, not reset.** Replaces the 1.10
   rule under which a bus with neither line high for 100 ms made every board
   stop feeding the watchdog and reset about 1 s later (RAM state lost, touch

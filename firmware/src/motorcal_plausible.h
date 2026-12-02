@@ -26,7 +26,7 @@
 #define MOTORCAL_BD_MIN (10)
 #define MOTORCAL_BD_MAX (180)
 #define MOTORCAL_K_MIN (8)
-#define MOTORCAL_K_MAX (90)
+#define MOTORCAL_K_MAX (150)
 #define MOTORCAL_VJUMP_MIN (100)
 #define MOTORCAL_VJUMP_MAX (4000)
 
