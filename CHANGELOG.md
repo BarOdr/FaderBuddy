@@ -56,22 +56,31 @@ for production purposes.
   motion, then the fader coasts. No pull toward a tick, no hold on one, and no
   force at all once the hand is off; the width field is ignored. A crossing
   counts once the fader is 3 counts (0-255 scale) past the tick, so a hand
-  resting on one feels it once. For 50 ms after a pulse a crossing fires
-  nothing (it only moves the anchor), so the pulse pushing the cap back
-  across the tick never fires a reverse pulse and the fader never buzzes or
-  is held at a tick. A position write (`REG_LAYER_NOTCHES`), a config write
-  and a mode change re-anchor, so a tick moved under a held fader fires
-  nothing. A tick at 0 or 255 never fires (the end stop already tells the
-  hand). Hosts gate on `FW_VERSION_HAPTIC_TICKS` (0x010D); older firmware
-  stores mode 6 and coasts, no protocol bump. Pure logic in
-  `firmware/src/haptic_tick.h` (`haptic_tick_step()`) with host tests
-  (`test_haptic_ticks`, `test_haptic_tick_step`). Written for Entity's CLOUD+
-  strip. Fits by local changes with the same behaviour (one copy of the
-  "idle as of now" exit, one touch-edge timestamp store, a buffered notch
-  read, unsigned divisions for the strength cap and the characterisation's
-  `k`, the active haptic config held in 16 bits as every config is): 14 830
-  of 14 846 bytes usable in `fb_app_only`. Pulse length, refractory window,
-  cap and hysteresis still to be tuned on hardware.
+  resting on one feels it once. One crossing by the hand gives at most one
+  pulse, whatever the pulse does to the cap: for 50 ms after a pulse (the
+  pulse and a settle) a crossing fires nothing, and after that the same tick
+  crossed the same way again fires nothing either, because that is the cap
+  the pulse threw back coming forward again; the hand really going back
+  across the tick, and forward again, feels both. A one-pass touch dropout, a
+  position write (`REG_LAYER_NOTCHES`) or a config write re-anchors and stops
+  the drive but keeps the 50 ms and what was already told; a mode change
+  (a remote move, the idle time) forgets what was told. A tick moved under a
+  held fader fires nothing. A fader taken exactly on a tick feels it again
+  once it has been 3 counts clear of it. A tick at 0 or 255 never fires (the
+  end stop already tells the hand). Hosts gate on `FW_VERSION_HAPTIC_TICKS`
+  (0x010D); older firmware stores mode 6 and coasts, no protocol bump. Pure
+  logic in `firmware/src/haptic_tick.h` (`haptic_tick_step()`; its header
+  states the rule as states, transitions and four invariants) with host
+  tests (`test_haptic_ticks`, `test_haptic_tick_step`, the latter with
+  scripted sweeps of the invariants under a cap model with throw-back, touch
+  dropouts, writes and stalls). Written for Entity's CLOUD+ strip. Fits by
+  local changes with the same behaviour (one copy of the "idle as of now"
+  exit, one touch-edge timestamp store, a buffered notch read, unsigned
+  divisions for the strength cap and the characterisation's `k`, the active
+  haptic config held in 16 bits as every config is, the mode shifted into
+  `state` as a byte, the ticks' state reached through a register pointer):
+  14 832 of 14 846 bytes usable in `fb_app_only`. Pulse length, window, cap
+  and hysteresis still to be tuned on hardware.
 - **Firmware 1.12: the characterisation accepts `k` up to 150 (was 90).**
   The bound was set on the reference unit (`k` 29) with room to spare, but
   quick, light faders measure far higher: on a 24-fader build (Entity's
