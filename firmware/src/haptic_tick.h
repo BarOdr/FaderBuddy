@@ -67,3 +67,50 @@ static inline int16_t haptic_tick_drive(uint8_t elapsed_ms, int16_t drive) {
 static inline int16_t haptic_tick_pulse(uint8_t prev, uint8_t now, int16_t limit) {
   return now > prev ? -limit : limit;
 }
+
+// The ticks' state for one fader, stepped once per control tick by
+// haptic_tick_step(). Zero is disarmed.
+struct HapticTick {
+  uint8_t anchor;  // where the fader was at the last pulse, or when the hand took it
+  bool armed;      // anchor is current; cleared by haptic_tick_disarm()
+  uint8_t from;    // where the fader came from to the last tick crossed (the pulse's direction)
+  uint8_t passes;  // control ticks since that pulse started, held at 255
+};
+
+// Forget the anchor: the next step re-anchors where the fader is and fires
+// nothing. For set_mode(), a config write and a tick position write, so a
+// stale anchor never fires a tick with no hand movement.
+static inline void haptic_tick_disarm(HapticTick &t) { t.armed = false; }
+
+// Write one tick position (REG_LAYER_NOTCHES) for the fader stepped by `t`.
+static inline void haptic_tick_position_write(HapticTick &t, volatile uint8_t *slot, uint8_t value) {
+  (void)t;
+  *slot = value;
+}
+
+// One control tick of HAPTIC_TICKS: the pulse's signed drive, 0 when none.
+// `on` is a hand on the fader that may feel haptics (no injection blocking
+// it), `here` its position and `nearest` the tick nearest it, both on the
+// 0-255 scale, `limit` the strength's drive (positive), `now_ms` millis().
+static inline int16_t haptic_tick_step(HapticTick &t, bool on, uint8_t here, uint8_t nearest, int16_t limit,
+                                       uint16_t now_ms) {
+  (void)now_ms;
+  uint8_t anchor = t.anchor;
+  uint8_t passes = t.passes;
+  if (!on || !t.armed) {
+    t.armed = on;
+    passes = 255;  // no pulse
+    anchor = here;
+  } else if (haptic_tick_past(anchor, here, nearest, HAPTIC_TICK_HYSTERESIS)) {
+    t.from = anchor;
+    passes = 0;
+    anchor = here;
+  } else {
+    uint8_t n = passes + 1;  // held at 255
+    if (n) passes = n;
+  }
+  t.anchor = anchor;
+  t.passes = passes;
+  // Two control ticks (CONTROL_TICK_US) per millisecond
+  return haptic_tick_drive(passes >> 1, haptic_tick_pulse(t.from, anchor, limit));
+}

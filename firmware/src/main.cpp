@@ -216,17 +216,9 @@ uint8_t layer_speeds[8];               // 8 bytes - per-layer move speed (see LA
 // writes them directly and the main loop reads them a byte at a time.
 volatile uint8_t layer_notches[8][HAPTIC_PLACED_NOTCHES_MAX];
 uint8_t active_layer = 0;              // 1 byte - currently active layer (0-7)
-// HAPTIC_TICKS (haptic_tick.h): where the fader was at the last pulse or when
-// the hand took it, whether that is current (cleared by set_mode() and a config
-// write, so a stale position never fires a tick), where the fader came from
-// to the last tick crossed (the pulse's direction), and the control ticks since
-// that pulse started, held at 255 (no wrap that could start it again).
-struct TickState {
-  uint8_t anchor;
-  bool armed;
-  uint8_t from;
-  uint8_t passes;
-} ticks;
+// HAPTIC_TICKS (haptic_tick.h): the ticks' state, disarmed by set_mode(), a
+// config write and a tick position write.
+HapticTick ticks;
 uint8_t pending_layer_change = 0xFF;   // 1 byte - deferred layer change (0xFF = none, 0-7 = layer)
 uint8_t queried_layer = 0;             // 1 byte - for layer-addressed read protocol
 
@@ -343,7 +335,7 @@ Mode get_mode() {
 
 void set_mode(Mode mode) {
   state = (state & ~STATE_MODE_bm) | (mode << STATE_MODE_bp);
-  ticks.armed = false;
+  haptic_tick_disarm(ticks);
 
   if (mode != MODE_REMOTE_MOVEMENT_IN_PROGRESS) {
     // Any fresh movement starts without accumulated stiction ramp.
@@ -604,7 +596,8 @@ void onI2cReceive(int howMany) {
           // Write: the positions. Applied here: a position is one byte, and a
           // tick seeing a part of the write is a stale notch for that tick
           // under a hand, nothing more.
-          for (uint8_t i = 0; i < HAPTIC_PLACED_NOTCHES_MAX; i++) layer_notches[layer][i] = Wire.read();
+          for (uint8_t i = 0; i < HAPTIC_PLACED_NOTCHES_MAX; i++)
+            haptic_tick_position_write(ticks, &layer_notches[layer][i], Wire.read());
         }
       }
       break;
@@ -949,7 +942,7 @@ void write_layer_haptic_config(uint8_t layer, uint16_t config) {
 
   // Store config for layer
   layer_haptic_configs[layer] = config;
-  ticks.armed = false;
+  haptic_tick_disarm(ticks);
 
   // If active layer, apply immediately (even during MODE_INPUT_ACTIVE)
   if (layer == active_layer) {
@@ -1048,30 +1041,11 @@ static void haptic_pull(uint16_t target, int16_t limit, int16_t half_width) {
   motor_set(haptic_shape(move_q8_to_int(error_q8), move_law.deadband, half_width, drive), true, MOTOR_IDLE_COAST);
 }
 
-// HAPTIC_TICKS for one control tick (haptic_tick.h): the pulse's drive, 0
-// when none. `on` is a hand on the fader that may feel haptics, `here` its
-// position and `nearest` the tick nearest it, on the 0-255 scale. Out of line:
+// HAPTIC_TICKS for one control tick (haptic_tick_step()). Out of line:
 // inlined into motor_update() it costs more flash than the call.
-__attribute__((noinline)) static int16_t tick_update(bool on, uint8_t here, uint8_t nearest, int16_t limit) {
-  uint8_t anchor = ticks.anchor;
-  uint8_t passes = ticks.passes;
-  if (!on || !ticks.armed) {
-    ticks.armed = on;
-    passes = 255;  // no pulse
-    anchor = here;
-  } else if (haptic_tick_past(anchor, here, nearest, HAPTIC_TICK_HYSTERESIS)) {
-    // (haptic_tick_crossed(), with the search shared)
-    ticks.from = anchor;
-    passes = 0;
-    anchor = here;
-  } else {
-    uint8_t n = passes + 1;  // held at 255
-    if (n) passes = n;
-  }
-  ticks.anchor = anchor;
-  ticks.passes = passes;
-  // Two control ticks (CONTROL_TICK_US) per millisecond
-  return haptic_tick_drive(passes >> 1, haptic_tick_pulse(ticks.from, anchor, limit));
+__attribute__((noinline)) static int16_t tick_update(bool on, uint8_t here, uint8_t nearest, int16_t limit,
+                                                     uint16_t now) {
+  return haptic_tick_step(ticks, on, here, nearest, limit, now);
 }
 
 void motor_update() {
@@ -1304,7 +1278,7 @@ void motor_update() {
           } else {
             // Ticks: a crossing gives one short pulse against the motion,
             // then the fader coasts; never a pull toward a tick
-            tick_out = tick_update(pull && hand, here, nearest, limit);
+            tick_out = tick_update(pull && hand, here, nearest, limit, now);
             pull = false;
           }
         } else {
