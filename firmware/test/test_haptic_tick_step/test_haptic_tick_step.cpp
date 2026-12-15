@@ -287,6 +287,28 @@ void test_the_window_ends_on_time_after_a_dropout() {
   TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 133, 10 + HAPTIC_TICK_REFRACTORY_MS));
 }
 
+void test_a_fader_taken_exactly_on_a_tick_still_feels_it_later() {
+  // Gate 2 finding 3: on the tick the hand is on neither side. Once it is the
+  // hysteresis clear of it, that is its side, and coming back across fires
+  ticks_at(100);
+  HapticTick t = armed_at(100, 0);
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 100 + H - 1, 100));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 100 + H, 200));
+  TEST_ASSERT_EQUAL_INT16(L, step(t, true, 100 - H, 300));
+}
+
+void test_leaving_a_tick_the_fader_was_taken_on_fires_nothing() {
+  // Either way; the wobble of a hand resting on it neither
+  ticks_at(100);
+  HapticTick t = armed_at(100, 0);
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 101, 100));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 98, 200));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 100 - H, 300));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 80, 400));
+  // and from there up across it: a crossing
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 100 + H, 500));
+}
+
 // ---------------------------------------------------------------------------
 // Scripted sweeps: the invariants I1-I4 of haptic_tick.h under a simple model
 // of the cap. The hand takes the fader at 80, moves it up to 120, rests, and
@@ -520,6 +542,8 @@ int main(int, char **) {
   RUN_TEST(test_a_config_write_in_the_window_does_not_fire_the_coast_back);
   RUN_TEST(test_a_position_write_in_the_window_does_not_fire_the_coast_back);
   RUN_TEST(test_the_window_ends_on_time_after_a_dropout);
+  RUN_TEST(test_a_fader_taken_exactly_on_a_tick_still_feels_it_later);
+  RUN_TEST(test_leaving_a_tick_the_fader_was_taken_on_fires_nothing);
   RUN_TEST(test_sweep_whatever_the_pulse_does_to_the_cap_the_invariants_hold);
   RUN_TEST(test_sweep_dropouts_writes_and_stalls_at_any_pass_keep_the_invariants);
   return UNITY_END();
