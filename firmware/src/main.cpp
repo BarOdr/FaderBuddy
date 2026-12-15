@@ -219,8 +219,8 @@ uint8_t layer_speeds[8];               // 8 bytes - per-layer move speed (see LA
 // writes them directly and the main loop reads them a byte at a time.
 volatile uint8_t layer_notches[8][HAPTIC_PLACED_NOTCHES_MAX];
 uint8_t active_layer = 0;              // 1 byte - currently active layer (0-7)
-// HAPTIC_TICKS (haptic_tick.h): the ticks' state, disarmed by set_mode(), a
-// config write and a tick position write.
+// HAPTIC_TICKS (haptic_tick.h): the ticks' state, reset by set_mode(),
+// disarmed by a config write and a tick position write.
 HapticTick ticks;
 uint8_t pending_layer_change = 0xFF;   // 1 byte - deferred layer change (0xFF = none, 0-7 = layer)
 uint8_t queried_layer = 0;             // 1 byte - for layer-addressed read protocol
@@ -340,7 +340,7 @@ void set_mode(Mode mode) {
   // (the cast: a mode is 3 bits, and without it the shift's int is sign-extended
   // into all four bytes of `state`; same value, a byte's work, flash)
   state = (state & ~STATE_MODE_bm) | (uint8_t)(mode << STATE_MODE_bp);
-  haptic_tick_disarm(ticks);
+  haptic_tick_reset(ticks);
 
   if (mode != MODE_REMOTE_MOVEMENT_IN_PROGRESS) {
     // Any fresh movement starts without accumulated stiction ramp.

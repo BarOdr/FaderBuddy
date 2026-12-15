@@ -79,7 +79,6 @@
  * (The step below is being brought to this rule: the Gate 2 findings on #13.)
  */
 
-
 #pragma once
 
 #include <stdint.h>
@@ -150,31 +149,34 @@ static inline int16_t haptic_tick_pulse(uint8_t prev, uint8_t now, int16_t limit
   return now > prev ? -limit : limit;
 }
 
-// HapticTick.firing: no refractory window, or the last pulse's direction
-// while its window lasts.
-#define HAPTIC_TICK_FIRING_NONE (0)
-#define HAPTIC_TICK_FIRING_DOWN (1)  // the fader was moved up across the tick
-#define HAPTIC_TICK_FIRING_UP (2)    // the fader was moved down across the tick
+// HapticTick.phase
+#define HAPTIC_TICK_IDLE (0)     // no window: a crossing may fire
+#define HAPTIC_TICK_QUIET (1)    // in the window after a fire, no drive
+#define HAPTIC_TICK_PULSING (3)  // in the window, driving (QUIET's bit and one more)
 
 // The ticks' state for one fader, stepped once per control tick by
-// haptic_tick_step(). Zero is disarmed.
+// haptic_tick_step(). Zero is disarmed, idle, nothing told.
 struct HapticTick {
-  uint8_t anchor;  // where the fader was at the last crossing, or when the hand took it
-  bool armed;      // anchor is current; cleared by haptic_tick_disarm()
-  uint8_t firing;  // HAPTIC_TICK_FIRING_*: the last pulse's direction while its refractory window lasts
-  uint16_t start;  // millis() (low 16 bits) when it fired
+  uint8_t anchor;       // where the hand last was on a known side of the ticks
+  bool armed;      // anchor is current; cleared by a write or a mode change
+  uint8_t phase;        // HAPTIC_TICK_IDLE / QUIET / PULSING
+  uint8_t told;         // the tick the last pulse told the hand, 0 for none
+  bool told_down;       // that crossing went down (its pulse pushed up)
+  uint16_t start;       // millis() (low 16 bits) when it fired
 };
 
 // Forget the anchor: the next step re-anchors where the fader is and fires
-// nothing. For set_mode() and a config write, so a stale anchor never fires a
-// tick with no hand movement.
+// nothing. For a config write, so a stale anchor never fires a tick with no
+// hand movement. What was told and the window stay (I1).
 static inline void haptic_tick_disarm(HapticTick &t) { t.armed = false; }
 
 // Disarm and forget what was told: for set_mode(), when the fader may be
 // moved by something other than the hand (a remote move) or has been let go
-// for the idle time, so the hand's next crossing is a new one. (Contract
-// only for now: nothing is kept as told yet.)
-static inline void haptic_tick_reset(HapticTick &t) { haptic_tick_disarm(t); }
+// for the idle time, so the hand's next crossing is a new one.
+static inline void haptic_tick_reset(HapticTick &t) {
+  t.armed = false;
+  t.told = 0;
+}
 
 // Write one tick position (REG_LAYER_NOTCHES) for the fader stepped by `t`,
 // and disarm: a tick moved between the anchor and a held fader would
@@ -189,35 +191,30 @@ static inline void haptic_tick_position_write(HapticTick &t, volatile uint8_t *s
 // `on` is a hand on the fader that may feel haptics (no injection blocking
 // it), `here` its position and `nearest` the tick nearest it, both on the
 // 0-255 scale, `limit` the strength's drive (positive, at most MOVE_MAX_DUTY),
-// `now_ms` millis().
-//
-// A crossing fires a pulse against the motion, capped at
-// HAPTIC_TICK_MAX_DRIVE, for HAPTIC_TICK_PULSE_MS of time as the passes see
-// it: the first pass at or past that stops it (during a stalled loop the PWM
-// stays on, as in every haptic mode). For HAPTIC_TICK_REFRACTORY_MS from the fire a
-// crossing only moves the anchor: the pulse pushing the cap back across the
-// tick, and the hand taking it forward again, fire nothing. The hand leaving
-// stops the drive at once and disarms.
+// `now_ms` millis(). The rule is at the top of this file.
 static inline int16_t haptic_tick_step(HapticTick &t, bool on, uint8_t here, uint8_t nearest, uint8_t limit,
                                        uint16_t now_ms) {
-  if (!on || !t.armed) {
-    t.armed = on;
-    t.firing = HAPTIC_TICK_FIRING_NONE;
-    t.anchor = here;
-    return 0;
-  }
   uint16_t elapsed = now_ms - t.start;
-  if (elapsed >= HAPTIC_TICK_REFRACTORY_MS) t.firing = HAPTIC_TICK_FIRING_NONE;  // the window is over
-  if (haptic_tick_past(t.anchor, here, nearest, HAPTIC_TICK_HYSTERESIS)) {
-    if (!t.firing) {
-      // Against the motion (haptic_tick_pulse()'s direction)
-      t.firing = here < t.anchor ? HAPTIC_TICK_FIRING_UP : HAPTIC_TICK_FIRING_DOWN;
-      t.start = now_ms;
-      elapsed = 0;
-    }
+  uint8_t phase = t.phase;
+  if (elapsed >= HAPTIC_TICK_PULSE_MS) phase &= HAPTIC_TICK_QUIET;     // PULSING -> QUIET (I4)
+  if (elapsed >= HAPTIC_TICK_REFRACTORY_MS) phase = HAPTIC_TICK_IDLE;  // QUIET -> IDLE
+  if (!on || !t.armed) {
+    // No hand, or a write: re-anchor, stop driving (I3), keep what was told
+    t.armed = on;
     t.anchor = here;
+    phase = HAPTIC_TICK_IDLE;
+  } else if (haptic_tick_past(t.anchor, here, nearest, HAPTIC_TICK_HYSTERESIS)) {
+    bool down = here < t.anchor;
+    t.anchor = here;
+    if (phase == HAPTIC_TICK_IDLE && !(nearest == t.told && down == t.told_down)) {
+      t.told = nearest;
+      t.told_down = down;
+      phase = HAPTIC_TICK_PULSING;
+      t.start = now_ms;
+    }
   }
-  if (!t.firing || elapsed >= HAPTIC_TICK_PULSE_MS) return 0;
+  t.phase = phase;
+  if (phase != HAPTIC_TICK_PULSING) return 0;
   if (limit > HAPTIC_TICK_MAX_DRIVE) limit = HAPTIC_TICK_MAX_DRIVE;
-  return t.firing == HAPTIC_TICK_FIRING_UP ? limit : -(int16_t)limit;
+  return t.told_down ? limit : -(int16_t)limit;
 }
