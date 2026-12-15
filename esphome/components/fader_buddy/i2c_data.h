@@ -658,7 +658,8 @@ enum HapticMode : uint8_t {
 // under the hand, one short pulse against the motion (haptic_tick.h), then the
 // fader coasts. It never pulls toward a tick or holds the fader on one, and
 // released it applies no force at all. The strength field sets the pulse's
-// drive; the width field is ignored (hosts should send 0).
+// drive (capped below the strongest); the width field is ignored (hosts should
+// send 0). A tick at 0 or 255 never fires: the end stop already marks it.
 #define HAPTIC_NOTCH_WIDTH_bp       (10)
 #define HAPTIC_NOTCH_WIDTH_bs       (4)
 #define HAPTIC_NOTCH_WIDTH_bm       (((1U << HAPTIC_NOTCH_WIDTH_bs) - 1) << HAPTIC_NOTCH_WIDTH_bp)
