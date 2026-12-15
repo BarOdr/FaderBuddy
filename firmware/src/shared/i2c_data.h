@@ -46,7 +46,7 @@
  * different version without touching this default.
  */
 #define FW_VERSION_MAJOR (1)
-#define FW_VERSION_MINOR (12)
+#define FW_VERSION_MINOR (13)
 #ifndef FW_VERSION
 #define FW_VERSION ((FW_VERSION_MAJOR << 8) | FW_VERSION_MINOR)
 #endif
@@ -103,6 +103,11 @@
 // resetting the chip, and reports the count as byte 2 of REG_RESET_CAUSE.
 // Firmware 1.10 answers two bytes there; a third byte read from it is 0xFF.
 #define FW_VERSION_BUS_RELEASE (0x010B)  // 1.11
+
+// Minimum firmware version that implements HAPTIC_TICKS. Older firmware stores
+// the config but coasts on the unknown mode, so a fader there stays free and
+// feels no tick; no protocol-version bump.
+#define FW_VERSION_HAPTIC_TICKS (0x010D)  // 1.13
 
 
 /*
@@ -547,6 +552,7 @@ enum HapticMode : uint8_t {
   HAPTIC_CENTRE_NOTCH            = 3,  // FW 1.6+; older firmware coasts (see below)
   HAPTIC_STEP_NOTCHES            = 4,  // FW 1.7+; older firmware coasts (see below)
   HAPTIC_PLACED_NOTCHES          = 5,  // FW 1.8+; older firmware coasts (see below)
+  HAPTIC_TICKS                   = 6,  // FW 1.13+; older firmware coasts (see below)
 };
 
 
@@ -646,6 +652,14 @@ enum HapticMode : uint8_t {
 // them. Released it applies no force at all, with no settle time as the step
 // notches have, so a fader let go stays where it is and the value does not
 // change.
+//
+// HAPTIC_TICKS uses the count field for how many of the REG_LAYER_NOTCHES
+// positions it uses (1-4), as ticks: each time the fader is moved across one
+// under the hand, one short pulse against the motion (haptic_tick.h), then the
+// fader coasts. It never pulls toward a tick or holds the fader on one, and
+// released it applies no force at all. The strength field sets the pulse's
+// drive (capped below the strongest); the width field is ignored (hosts should
+// send 0). A tick at 0 or 255 never fires: the end stop already marks it.
 #define HAPTIC_NOTCH_WIDTH_bp       (10)
 #define HAPTIC_NOTCH_WIDTH_bs       (4)
 #define HAPTIC_NOTCH_WIDTH_bm       (((1U << HAPTIC_NOTCH_WIDTH_bs) - 1) << HAPTIC_NOTCH_WIDTH_bp)

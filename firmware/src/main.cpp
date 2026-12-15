@@ -28,6 +28,7 @@
 #include "touch_inject.h"
 #include "haptic_engage.h"
 #include "haptic_notch.h"
+#include "haptic_tick.h"
 #include "reset_record.h"
 #include "wdt_feed.h"
 
@@ -205,7 +206,10 @@ int16_t target_adc = 512;
 uint8_t current_register = REG_VERSION;  // Track which register was last accessed
 
 // Haptic configuration storage
-uint32_t haptic_config = 0;  // Bit-packed haptic configuration register (currently active layer's config)
+// Bit-packed haptic configuration (the active layer's config). 16 bits, as every
+// config is (layer_haptic_configs); it was a uint32_t holding the same 16 bits,
+// which cost 32-bit code at each use (FW 1.13 needed the flash).
+uint16_t haptic_config = 0;
 
 // Layer state storage (27 bytes total) - Protocol v5+
 uint16_t layer_haptic_configs[8];      // 16 bytes - 16-bit haptic config per layer
@@ -215,6 +219,9 @@ uint8_t layer_speeds[8];               // 8 bytes - per-layer move speed (see LA
 // writes them directly and the main loop reads them a byte at a time.
 volatile uint8_t layer_notches[8][HAPTIC_PLACED_NOTCHES_MAX];
 uint8_t active_layer = 0;              // 1 byte - currently active layer (0-7)
+// HAPTIC_TICKS (haptic_tick.h): the ticks' state, reset by set_mode(),
+// disarmed by a config write and a tick position write.
+HapticTick ticks;
 uint8_t pending_layer_change = 0xFF;   // 1 byte - deferred layer change (0xFF = none, 0-7 = layer)
 uint8_t queried_layer = 0;             // 1 byte - for layer-addressed read protocol
 
@@ -330,7 +337,10 @@ Mode get_mode() {
 }
 
 void set_mode(Mode mode) {
-  state = (state & ~STATE_MODE_bm) | (mode << STATE_MODE_bp);
+  // (the cast: a mode is 3 bits and never negative; without it the shift's int
+  // is widened into all four bytes of `state`; same value, a byte's work, flash)
+  state = (state & ~STATE_MODE_bm) | (uint8_t)(mode << STATE_MODE_bp);
+  haptic_tick_reset(ticks);
 
   if (mode != MODE_REMOTE_MOVEMENT_IN_PROGRESS) {
     // Any fresh movement starts without accumulated stiction ramp.
@@ -345,6 +355,14 @@ void set_mode(Mode mode) {
   if (mode != MODE_INPUT_IDLE && mode != MODE_INPUT_ACTIVE) {
     reset_tap_detection();
   }
+}
+
+// Into MODE_INPUT_IDLE as if the fader had been idle for idle_duration_ms
+// already at `now`, so the idle report is due at once (the end of a move, a
+// double tap). One copy for the three callers (flash).
+__attribute__((noinline)) static void set_mode_idle_at(uint32_t now) {
+  input_last_change_millis = now - idle_duration_ms;
+  set_mode(MODE_INPUT_IDLE);
 }
 
 // ============================================================================
@@ -521,7 +539,7 @@ void onI2cRequest() {
       // Return haptic config for the previously queried layer (16 bits, big-endian)
       i2c_write_u16(layer_haptic_configs[queried_layer]);
   } else if (r == REG_LAYER_NOTCHES) {
-      for (uint8_t i = 0; i < HAPTIC_PLACED_NOTCHES_MAX; i++) Wire.write(layer_notches[queried_layer][i]);
+      Wire.write((const uint8_t *)layer_notches[queried_layer], HAPTIC_PLACED_NOTCHES_MAX);
   }
 }
 
@@ -583,7 +601,8 @@ void onI2cReceive(int howMany) {
           // Write: the positions. Applied here: a position is one byte, and a
           // tick seeing a part of the write is a stale notch for that tick
           // under a hand, nothing more.
-          for (uint8_t i = 0; i < HAPTIC_PLACED_NOTCHES_MAX; i++) layer_notches[layer][i] = Wire.read();
+          for (uint8_t i = 0; i < HAPTIC_PLACED_NOTCHES_MAX; i++)
+            haptic_tick_position_write(ticks, &layer_notches[layer][i], Wire.read());
         }
       }
       break;
@@ -793,7 +812,9 @@ uint16_t tap_position_delta() {
 // still sits well above breakaway, so the weakest setting can always return
 // the carriage to its detent.
 int16_t get_strength_max_pwm(uint8_t strength) {
-  return HAPTIC_MIN_PWM + (strength * (MOVE_MAX_DUTY - HAPTIC_MIN_PWM)) / 7;
+  // Unsigned: the signed 16-bit division would link its own library routine
+  // for this one use (FW 1.13 needed the flash)
+  return HAPTIC_MIN_PWM + (uint16_t)(strength * (MOVE_MAX_DUTY - HAPTIC_MIN_PWM)) / 7U;
 }
 
 // Calculate the nearest detent position in ADC units
@@ -926,6 +947,7 @@ void write_layer_haptic_config(uint8_t layer, uint16_t config) {
 
   // Store config for layer
   layer_haptic_configs[layer] = config;
+  haptic_tick_disarm(ticks);
 
   // If active layer, apply immediately (even during MODE_INPUT_ACTIVE)
   if (layer == active_layer) {
@@ -1024,6 +1046,18 @@ static void haptic_pull(uint16_t target, int16_t limit, int16_t half_width) {
   motor_set(haptic_shape(move_q8_to_int(error_q8), move_law.deadband, half_width, drive), true, MOTOR_IDLE_COAST);
 }
 
+// HAPTIC_TICKS for one control tick (haptic_tick_step()). Out of line:
+// inlined into motor_update() it costs more flash than the call. The empty
+// asm hides from the compiler that `t` is always &ticks, so it reaches the
+// fields through the Z register (2-byte ldd/std) instead of by absolute
+// address (4-byte lds/sts); the same code otherwise (flash).
+__attribute__((noinline)) static int16_t tick_update(bool on, uint8_t here, uint8_t nearest, int16_t limit,
+                                                     uint16_t now) {
+  HapticTick *t = &ticks;
+  __asm__("" : "+z"(t));
+  return haptic_tick_step(*t, on, here, nearest, limit, now);
+}
+
 void motor_update() {
   uint32_t now = millis();
 
@@ -1108,8 +1142,7 @@ void motor_update() {
         if (timeout_error_q8 < 0) timeout_error_q8 = -timeout_error_q8;
         if (timeout_error_q8 <= ((int32_t)MOVE_TIMEOUT_TOLERANCE << MOVE_POS_SHIFT)) {
           motor_coast();
-          input_last_change_millis = now - idle_duration_ms;
-          set_mode(Mode::MODE_INPUT_IDLE);
+          set_mode_idle_at(now);
         } else {
           set_mode(Mode::MODE_ERROR);
         }
@@ -1178,9 +1211,8 @@ void motor_update() {
               position_window_lower = move_q8_to_int(input_pos_q8) - WINDOW_SIZE / 2;
               position_window_upper = position_window_lower + WINDOW_SIZE;
             }
-            input_last_change_millis = now - idle_duration_ms;
             move_brake_end(move_brake);
-            set_mode(Mode::MODE_INPUT_IDLE);
+            set_mode_idle_at(now);
           }
         }
       }
@@ -1214,6 +1246,7 @@ void motor_update() {
         bool pull = touch_haptics_allowed(touch_sources);
         uint16_t target = 0;
         int16_t half_width = INT16_MAX;  // pull from anywhere
+        int16_t tick_out = 0;            // HAPTIC_TICKS' pulse, when not pulling
         uint8_t detent_count = (haptic_config & HAPTIC_DETENT_COUNT_bm) >> HAPTIC_DETENT_COUNT_bp;
         if (haptic_mode == HAPTIC_SMOOTH_WITH_MAGNET_ENDS) {
           // Magnetic endpoints - pull toward calibration limits when near
@@ -1238,16 +1271,26 @@ void motor_update() {
                 haptic_config, haptic_step_notch_held((state & STATE_TOUCH_bm) != 0, now - touch_state_change_millis));
           }
           target = get_nearest_detent_position(detent_count, (uint16_t)move_q8_to_int(input_pos_q8));
-        } else if (haptic_mode == HAPTIC_PLACED_NOTCHES) {
-          // Placed notches: only under the hand, released no force at all, so
-          // a fader let go stays where it is and its value does not change
-          half_width = haptic_placed_notch_half_width(
-              haptic_config, haptic_placed_notch_under_hand((state & STATE_TOUCH_bm) != 0,
-                                                            ptc_get_node_delta(&touch_sensor), TOUCH_RELEASE_DELTA));
-          if (half_width == 0) pull = false;
+        } else if (haptic_mode == HAPTIC_PLACED_NOTCHES || haptic_mode == HAPTIC_TICKS) {
+          // Both act only under the hand and apply no force at all released,
+          // so a fader let go stays where it is and its value does not change
+          bool hand = haptic_placed_notch_under_hand((state & STATE_TOUCH_bm) != 0,
+                                                     ptc_get_node_delta(&touch_sensor), TOUCH_RELEASE_DELTA);
           // (the restore position is the fader's, updated just above)
-          target = layer_position_to_adc(haptic_placed_notch_nearest(layer_notches[active_layer], detent_count,
-                                                                     layer_restore_positions[active_layer]));
+          uint8_t here = layer_restore_positions[active_layer];
+          // One search for both: the notch pulled to, the tick looked at
+          uint8_t nearest = haptic_placed_notch_nearest(layer_notches[active_layer], detent_count, here);
+          if (haptic_mode == HAPTIC_PLACED_NOTCHES) {
+            // Placed notches: a pull to the nearest, within the notch width
+            half_width = haptic_placed_notch_half_width(haptic_config, hand);
+            if (half_width == 0) pull = false;
+            target = layer_position_to_adc(nearest);
+          } else {
+            // Ticks: a crossing gives one short pulse against the motion,
+            // then the fader coasts; never a pull toward a tick
+            tick_out = tick_update(pull && hand, here, nearest, limit, now);
+            pull = false;
+          }
         } else {
           // No haptics for NO_HAPTICS mode (and an unknown mode)
           pull = false;
@@ -1256,10 +1299,12 @@ void motor_update() {
         if (pull) {
           haptic_pull(target, limit, half_width);
         } else {
-          // Also when an injection touched the fader with no hand
-          // (REG_DEBUG_TOUCH), now or earlier in this active period: no hand
-          // to feel the haptics, and an injection must never start the motor.
-          motor_coast();
+          // A tick's pulse (HAPTIC_TICKS), otherwise 0, which coasts. Also
+          // when an injection touched the fader with no hand (REG_DEBUG_TOUCH),
+          // now or earlier in this active period: no hand to feel the haptics,
+          // and an injection must never start the motor (a tick needs `pull`,
+          // so tick_out is 0 then).
+          motor_set(tick_out, true, MOTOR_IDLE_COAST);
         }
       }
       break;
@@ -1730,9 +1775,8 @@ void touch_refresh(int8_t sensed) {
   TouchEdge edge = touch_update(touch_sources, now, (state & STATE_TOUCH_bm) != 0);
   state = touch_state_bits(state, touch_sources);
   interrupts();
+  if (edge != TOUCH_EDGE_NONE) touch_state_change_millis = now;  // either edge (one store, flash)
   if (TOUCH_EDGE_DETECT == edge) {
-    touch_state_change_millis = now;
-
     // Tap detection
     if (tap_state == TAP_NONE) {
       // First tap touch detected
@@ -1750,8 +1794,6 @@ void touch_refresh(int8_t sensed) {
       }
     }
   } else if (TOUCH_EDGE_RELEASE == edge) {
-    touch_state_change_millis = now;
-
     // Tap detection: validate tap on release
     if (tap_state == TAP_FIRST_PRESSED || tap_state == TAP_SECOND_PRESSED) {
       uint32_t tap_duration = now - tap_timestamp;
@@ -1780,8 +1822,7 @@ void touch_refresh(int8_t sensed) {
           reset_tap_detection();
 
           // Force state to idle after double-tap completion
-          input_last_change_millis = now - idle_duration_ms;
-          set_mode(MODE_INPUT_IDLE);
+          set_mode_idle_at(now);
         }
       } else {
         // Invalid tap (too long or too much movement)
