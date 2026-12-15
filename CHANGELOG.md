@@ -49,6 +49,21 @@ for production purposes.
 
 ### Unreleased
 
+- **Firmware 1.13: `HAPTIC_TICKS` (mode 6), an informational tick under the
+  hand.** Up to four `REG_LAYER_NOTCHES` positions (count field 1-4) are
+  ticks: each time the hand moves the fader across one, one short pulse
+  (8 ms, drive from the strength field) against the motion, then the fader
+  coasts. No pull toward a tick, no hold on one, and no force at all once the
+  hand is off; the width field is ignored. A crossing counts once the fader is
+  3 counts (0-255 scale) past the tick, so a hand resting on one feels it
+  once. Hosts gate on `FW_VERSION_HAPTIC_TICKS` (0x010D); older firmware
+  stores mode 6 and coasts, no protocol bump. Pure logic in
+  `firmware/src/haptic_tick.h` with host tests (`test_haptic_ticks`). Written
+  for Entity's CLOUD+ strip. Fits by local changes with the same behaviour
+  (one copy of the "idle as of now" exit, one touch-edge timestamp store, a
+  buffered notch read, unsigned divisions for the strength cap and the
+  characterisation's `k`): 14 830 of 14 846 bytes usable in `fb_app_only`.
+  Pulse length and hysteresis still to be tuned on hardware.
 - **Firmware 1.12: the characterisation accepts `k` up to 150 (was 90).**
   The bound was set on the reference unit (`k` 29) with room to spare, but
   quick, light faders measure far higher: on a 24-fader build (Entity's
