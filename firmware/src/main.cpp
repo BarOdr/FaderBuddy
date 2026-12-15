@@ -206,7 +206,10 @@ int16_t target_adc = 512;
 uint8_t current_register = REG_VERSION;  // Track which register was last accessed
 
 // Haptic configuration storage
-uint32_t haptic_config = 0;  // Bit-packed haptic configuration register (currently active layer's config)
+// Bit-packed haptic configuration (the active layer's config). 16 bits, as every
+// config is (layer_haptic_configs); it was a uint32_t holding the same 16 bits,
+// which cost 32-bit code at each use (FW 1.13 needed the flash).
+uint16_t haptic_config = 0;
 
 // Layer state storage (27 bytes total) - Protocol v5+
 uint16_t layer_haptic_configs[8];      // 16 bytes - 16-bit haptic config per layer
