@@ -241,12 +241,60 @@ void test_a_mode_change_forgets_what_was_told() {
   TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 501));
 }
 
+void test_a_touch_dropout_in_the_window_does_not_fire_the_coast_back() {
+  // Gate 2 finding 2 (I2): the touch reads off for one pass while the pulse
+  // pushes the cap back. The window is still on after it: the cap coasting
+  // back across the tick fires nothing the other way
+  ticks_at(100);
+  HapticTick t = armed_at(90, 0);
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 10));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, false, 101, 12));  // I3
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 101, 12));   // the pulse does not come back
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 97, 14));
+  // and the hand taking it up again after the window: told already (I1)
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 103, 10 + HAPTIC_TICK_REFRACTORY_MS + 10));
+}
+
+void test_a_config_write_in_the_window_does_not_fire_the_coast_back() {
+  ticks_at(100);
+  HapticTick t = armed_at(90, 0);
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 10));
+  haptic_tick_disarm(t);
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 101, 12));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 97, 14));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 103, 10 + HAPTIC_TICK_REFRACTORY_MS + 10));
+}
+
+void test_a_position_write_in_the_window_does_not_fire_the_coast_back() {
+  ticks_at(100);
+  HapticTick t = armed_at(90, 0);
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 10));
+  haptic_tick_position_write(t, &positions[0], 100);
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 101, 12));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 97, 14));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 103, 10 + HAPTIC_TICK_REFRACTORY_MS + 10));
+}
+
+void test_the_window_ends_on_time_after_a_dropout() {
+  // The window kept across a dropout is the same window, not a new one
+  positions[0] = 100;
+  positions[1] = 130;
+  count = 2;
+  HapticTick t = armed_at(90, 0);
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 10));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, false, 103, 12));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 103, 13));
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 133, 10 + HAPTIC_TICK_REFRACTORY_MS));
+}
+
 // ---------------------------------------------------------------------------
 // Scripted sweeps: the invariants I1-I4 of haptic_tick.h under a simple model
 // of the cap. The hand takes the fader at 80, moves it up to 120, rests, and
 // moves it down to 80, one count every `hand_passes` control passes (2 per
-// ms). A pulse throws the cap `throw_counts` (0-10) the pulse's way over its
-// length; the hand then takes the cap back to where it holds it, one count
+// ms). A pulse throws the cap `throw_counts` (0-10) the pulse's way: half
+// while it drives, half as the cap coasts on for twice the pulse's length
+// after the drive stops (also when a dropout cut the pulse short). The hand
+// then takes the cap back to where it holds it, one count
 // every `recover_passes`. One event may come at any pass: a touch dropout, a
 // config write, a tick position write, or a stalled loop.
 
@@ -282,7 +330,8 @@ static SweepResult sweep_run(const Sweep &s) {
   HapticTick t = {};
   int16_t hand = 80;
   int8_t dir = 1;           // the hand's direction, kept while it rests
-  int16_t thrown_16 = 0;    // the cap's displacement by pulses, in 1/16 count
+  int32_t thrown = 0;       // the cap's displacement by pulses, in 1/4096 count
+  int32_t speed = 0;        // its speed from the last pulse, 1/4096 count per pass
   uint16_t ms = 1000;       // millis()
   bool pulsing = false;
   uint16_t pulse_start = 0;
@@ -298,18 +347,17 @@ static SweepResult sweep_run(const Sweep &s) {
     // The hand's script
     if (pass % s.hand_passes == 0) {
       if (dir > 0 && hand < 120) hand++;
-      else if (dir > 0 && (rest < REST_PASSES || thrown_16 != 0)) rest += thrown_16 == 0 ? s.hand_passes : 0;
+      else if (dir > 0 && (rest < REST_PASSES || thrown != 0)) rest += thrown == 0 ? s.hand_passes : 0;
       else if (hand > 80) {
         dir = -1;
         hand--;
       }
     }
     // The hand takes the thrown cap back
-    if (!pulsing && thrown_16 != 0 && pass % s.recover_passes == 0) {
-      int16_t step_16 = thrown_16 > 0 ? -16 : 16;
-      thrown_16 = (thrown_16 > -16 && thrown_16 < 16) ? 0 : thrown_16 + step_16;
+    if (!pulsing && speed == 0 && thrown != 0 && pass % s.recover_passes == 0) {
+      thrown = (thrown > -4096 && thrown < 4096) ? 0 : thrown + (thrown > 0 ? -4096 : 4096);
     }
-    int16_t cap = hand + thrown_16 / 16;
+    int16_t cap = hand + (int16_t)(thrown / 4096);
     if (cap < 0) cap = 0;
     if (cap > 255) cap = 255;
 
@@ -335,11 +383,17 @@ static SweepResult sweep_run(const Sweep &s) {
       // I4: a pulse lasts at most its time budget
       if ((uint16_t)(ms - pulse_start) >= HAPTIC_TICK_PULSE_MS && !r.failed[0])
         snprintf(r.failed, sizeof r.failed, "I4: drive %u ms into a pulse, pass %u", (unsigned)(ms - pulse_start), pass);
-      // The model: the pulse throws the cap its way
-      thrown_16 += (out > 0 ? 1 : -1) * (int16_t)s.throw_counts * 16 / (int16_t)PULSE_PASSES;
+      // The model: the pulse drives the cap its way...
+      speed = (out > 0 ? 1 : -1) * (int32_t)s.throw_counts * 4096 / (2 * PULSE_PASSES);
     } else {
       pulsing = false;
+      // ...and the cap coasts on, slowing to a stop over twice the pulse's length
+      int32_t slowing = (int32_t)s.throw_counts * 4096 / (2 * PULSE_PASSES) / (2 * PULSE_PASSES);
+      if (speed > slowing) speed -= slowing;
+      else if (speed < -slowing) speed += slowing;
+      else speed = 0;
     }
+    thrown += speed;
   }
   // I1: one hand crossing of a tick, at most one pulse (each tick is crossed
   // once up and once down)
@@ -391,6 +445,41 @@ void test_sweep_whatever_the_pulse_does_to_the_cap_the_invariants_hold() {
   }
 }
 
+void test_sweep_dropouts_writes_and_stalls_at_any_pass_keep_the_invariants() {
+  static const uint8_t LENGTHS[] = {1, 3, 30};  // a dropout's passes, a stall's milliseconds
+  static const uint16_t EVERY[] = {7, 37, 211};
+  for (uint8_t how_many = 1; how_many <= 2; how_many++) {
+    sweep_ticks(how_many);
+    for (uint8_t thrown = 0; thrown <= 10; thrown++) {
+      for (uint8_t rec = 0; rec < sizeof SWEEP_RECOVER; rec++) {
+        for (uint8_t spd = 0; spd < sizeof SWEEP_HAND; spd++) {
+          for (uint8_t ev = EV_DROPOUT; ev < EV_COUNT; ev++) {
+            bool has_length = ev == EV_DROPOUT || ev == EV_STALL;
+            for (uint8_t len = 0; len < (has_length ? sizeof LENGTHS : 1); len++) {
+              Sweep s = {thrown, SWEEP_RECOVER[rec], SWEEP_HAND[spd], (SweepEvent)ev, 0, LENGTHS[len], 0};
+              // Once, at every pass from just before the first tick's pulse
+              // to well after its window (the hand is at tick + hysteresis
+              // at pass 23 * hand_passes)
+              uint16_t fire = 23 * s.hand_passes;
+              if (how_many == 1) {
+                for (s.event_pass = fire - 8;
+                     s.event_pass < fire + 2 * PULSE_PASSES + 2 * HAPTIC_TICK_REFRACTORY_MS + 40; s.event_pass++)
+                  sweep_check(s);
+              }
+              // Again and again, at every phase
+              for (uint8_t rep = 0; rep < sizeof EVERY / sizeof EVERY[0]; rep++) {
+                s.event_every = EVERY[rep];
+                for (s.event_pass = 0; s.event_pass < EVERY[rep]; s.event_pass++) sweep_check(s);
+              }
+              s.event_every = 0;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_the_first_step_under_a_hand_arms_and_fires_nothing);
@@ -412,6 +501,11 @@ int main(int, char **) {
   RUN_TEST(test_a_light_finger_pushed_back_by_the_pulse_feels_one_tick_not_a_wall);
   RUN_TEST(test_a_real_move_back_across_after_a_throw_back_still_ticks);
   RUN_TEST(test_a_mode_change_forgets_what_was_told);
+  RUN_TEST(test_a_touch_dropout_in_the_window_does_not_fire_the_coast_back);
+  RUN_TEST(test_a_config_write_in_the_window_does_not_fire_the_coast_back);
+  RUN_TEST(test_a_position_write_in_the_window_does_not_fire_the_coast_back);
+  RUN_TEST(test_the_window_ends_on_time_after_a_dropout);
   RUN_TEST(test_sweep_whatever_the_pulse_does_to_the_cap_the_invariants_hold);
+  RUN_TEST(test_sweep_dropouts_writes_and_stalls_at_any_pass_keep_the_invariants);
   return UNITY_END();
 }
