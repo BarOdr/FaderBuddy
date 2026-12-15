@@ -199,10 +199,11 @@ static inline int16_t haptic_tick_step(HapticTick &t, bool on, uint8_t here, uin
   if (elapsed >= HAPTIC_TICK_PULSE_MS) phase &= HAPTIC_TICK_QUIET;     // PULSING -> QUIET (I4)
   if (elapsed >= HAPTIC_TICK_REFRACTORY_MS) phase = HAPTIC_TICK_IDLE;  // QUIET -> IDLE
   if (!on || !t.armed) {
-    // No hand, or a write: re-anchor, stop driving (I3), keep what was told
+    // No hand, or a write: re-anchor, stop driving (I3), keep the window and
+    // what was told
     t.armed = on;
     t.anchor = here;
-    phase = HAPTIC_TICK_IDLE;
+    phase &= HAPTIC_TICK_QUIET;
   } else if (haptic_tick_past(t.anchor, here, nearest, HAPTIC_TICK_HYSTERESIS)) {
     bool down = here < t.anchor;
     t.anchor = here;
