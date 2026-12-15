@@ -28,6 +28,17 @@
 // To be tuned on machine 24's faders.
 #define HAPTIC_TICK_PULSE_MS (8)
 
+// How long after a tick fires no other can, in milliseconds: the pulse and a
+// settle. The pulse pushes the cap back a few counts under a light touch,
+// often back across the tick, and the hand then takes it forward again; a
+// crossing inside this window only moves the anchor, so the fader never
+// buzzes at a tick and is never held there. To be tuned on machine 24.
+#define HAPTIC_TICK_REFRACTORY_MS (50)
+
+// The most a tick's pulse drives, below the strongest strength's
+// (MOVE_MAX_DUTY): a tick is information, never a push that moves the fader.
+#define HAPTIC_TICK_MAX_DRIVE (180)
+
 // Whether the fader moving from `prev` to `now` went past `tick`: `prev`
 // strictly on one side of it and `now` at least `hysteresis` past it on the
 // other side, clamped to the travel's ends so a tick within `hysteresis` of 0
