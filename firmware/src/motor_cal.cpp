@@ -362,7 +362,10 @@ MotorCalResult motorcal_tick(uint32_t now, uint16_t adc_raw) {
           self_calibration_stage = SELFCAL_MOTOR_DWELL_B;
           self_calibration_start = now;
         } else {
-          int16_t k = (v - motorcal_dwell_a) / (MOTORCAL_DWELL_B - MOTORCAL_DWELL_A);
+          // Unsigned, to share the unsigned division routine (FW 1.13 needed
+          // the flash): a slower B than A wraps to a k of 1310 or more instead
+          // of one at or below 0, and both fail motorcal_run_plausible()
+          int16_t k = (int16_t)((uint16_t)(v - motorcal_dwell_a) / (uint16_t)(MOTORCAL_DWELL_B - MOTORCAL_DWELL_A));
           int16_t bd = motorcal_bd;
           int16_t vjump = motorcal_vjump;
           uint8_t idx = (dir > 0) ? MOTORCAL_RISING : MOTORCAL_FALLING;

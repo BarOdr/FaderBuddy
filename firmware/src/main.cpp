@@ -28,6 +28,7 @@
 #include "touch_inject.h"
 #include "haptic_engage.h"
 #include "haptic_notch.h"
+#include "haptic_tick.h"
 #include "reset_record.h"
 #include "wdt_feed.h"
 
@@ -215,6 +216,17 @@ uint8_t layer_speeds[8];               // 8 bytes - per-layer move speed (see LA
 // writes them directly and the main loop reads them a byte at a time.
 volatile uint8_t layer_notches[8][HAPTIC_PLACED_NOTCHES_MAX];
 uint8_t active_layer = 0;              // 1 byte - currently active layer (0-7)
+// HAPTIC_TICKS (haptic_tick.h): where the fader was at the last pulse or when
+// the hand took it, whether that is current (cleared by set_mode() and a config
+// write, so a stale position never fires a tick), where the fader came from
+// to the last tick crossed (the pulse's direction), and the control ticks since
+// that pulse started, held at 255 (no wrap that could start it again).
+struct TickState {
+  uint8_t anchor;
+  bool armed;
+  uint8_t from;
+  uint8_t passes;
+} ticks;
 uint8_t pending_layer_change = 0xFF;   // 1 byte - deferred layer change (0xFF = none, 0-7 = layer)
 uint8_t queried_layer = 0;             // 1 byte - for layer-addressed read protocol
 
@@ -331,6 +343,7 @@ Mode get_mode() {
 
 void set_mode(Mode mode) {
   state = (state & ~STATE_MODE_bm) | (mode << STATE_MODE_bp);
+  ticks.armed = false;
 
   if (mode != MODE_REMOTE_MOVEMENT_IN_PROGRESS) {
     // Any fresh movement starts without accumulated stiction ramp.
@@ -793,7 +806,9 @@ uint16_t tap_position_delta() {
 // still sits well above breakaway, so the weakest setting can always return
 // the carriage to its detent.
 int16_t get_strength_max_pwm(uint8_t strength) {
-  return HAPTIC_MIN_PWM + (strength * (MOVE_MAX_DUTY - HAPTIC_MIN_PWM)) / 7;
+  // Unsigned: the signed 16-bit division would link its own library routine
+  // for this one use (FW 1.13 needed the flash)
+  return HAPTIC_MIN_PWM + (uint16_t)(strength * (MOVE_MAX_DUTY - HAPTIC_MIN_PWM)) / 7U;
 }
 
 // Calculate the nearest detent position in ADC units
@@ -926,6 +941,7 @@ void write_layer_haptic_config(uint8_t layer, uint16_t config) {
 
   // Store config for layer
   layer_haptic_configs[layer] = config;
+  ticks.armed = false;
 
   // If active layer, apply immediately (even during MODE_INPUT_ACTIVE)
   if (layer == active_layer) {
@@ -1022,6 +1038,32 @@ static void haptic_pull(uint16_t target, int16_t limit, int16_t half_width) {
   if (drive > limit) drive = limit;
   if (drive < -limit) drive = -limit;
   motor_set(haptic_shape(move_q8_to_int(error_q8), move_law.deadband, half_width, drive), true, MOTOR_IDLE_COAST);
+}
+
+// HAPTIC_TICKS for one control tick (haptic_tick.h): the pulse's drive, 0
+// when none. `on` is a hand on the fader that may feel haptics, `here` its
+// position and `nearest` the tick nearest it, on the 0-255 scale. Out of line:
+// inlined into motor_update() it costs more flash than the call.
+__attribute__((noinline)) static int16_t tick_update(bool on, uint8_t here, uint8_t nearest, int16_t limit) {
+  uint8_t anchor = ticks.anchor;
+  uint8_t passes = ticks.passes;
+  if (!on || !ticks.armed) {
+    ticks.armed = on;
+    passes = 255;  // no pulse
+    anchor = here;
+  } else if (haptic_tick_past(anchor, here, nearest, HAPTIC_TICK_HYSTERESIS)) {
+    // (haptic_tick_crossed(), with the search shared)
+    ticks.from = anchor;
+    passes = 0;
+    anchor = here;
+  } else {
+    uint8_t n = passes + 1;  // held at 255
+    if (n) passes = n;
+  }
+  ticks.anchor = anchor;
+  ticks.passes = passes;
+  // Two control ticks (CONTROL_TICK_US) per millisecond
+  return haptic_tick_drive(passes >> 1, haptic_tick_pulse(ticks.from, anchor, limit));
 }
 
 void motor_update() {
@@ -1214,6 +1256,7 @@ void motor_update() {
         bool pull = touch_haptics_allowed(touch_sources);
         uint16_t target = 0;
         int16_t half_width = INT16_MAX;  // pull from anywhere
+        int16_t tick_out = 0;            // HAPTIC_TICKS' pulse, when not pulling
         uint8_t detent_count = (haptic_config & HAPTIC_DETENT_COUNT_bm) >> HAPTIC_DETENT_COUNT_bp;
         if (haptic_mode == HAPTIC_SMOOTH_WITH_MAGNET_ENDS) {
           // Magnetic endpoints - pull toward calibration limits when near
@@ -1238,16 +1281,26 @@ void motor_update() {
                 haptic_config, haptic_step_notch_held((state & STATE_TOUCH_bm) != 0, now - touch_state_change_millis));
           }
           target = get_nearest_detent_position(detent_count, (uint16_t)move_q8_to_int(input_pos_q8));
-        } else if (haptic_mode == HAPTIC_PLACED_NOTCHES) {
-          // Placed notches: only under the hand, released no force at all, so
-          // a fader let go stays where it is and its value does not change
-          half_width = haptic_placed_notch_half_width(
-              haptic_config, haptic_placed_notch_under_hand((state & STATE_TOUCH_bm) != 0,
-                                                            ptc_get_node_delta(&touch_sensor), TOUCH_RELEASE_DELTA));
-          if (half_width == 0) pull = false;
+        } else if (haptic_mode == HAPTIC_PLACED_NOTCHES || haptic_mode == HAPTIC_TICKS) {
+          // Both act only under the hand and apply no force at all released,
+          // so a fader let go stays where it is and its value does not change
+          bool hand = haptic_placed_notch_under_hand((state & STATE_TOUCH_bm) != 0,
+                                                     ptc_get_node_delta(&touch_sensor), TOUCH_RELEASE_DELTA);
           // (the restore position is the fader's, updated just above)
-          target = layer_position_to_adc(haptic_placed_notch_nearest(layer_notches[active_layer], detent_count,
-                                                                     layer_restore_positions[active_layer]));
+          uint8_t here = layer_restore_positions[active_layer];
+          // One search for both: the notch pulled to, the tick looked at
+          uint8_t nearest = haptic_placed_notch_nearest(layer_notches[active_layer], detent_count, here);
+          if (haptic_mode == HAPTIC_PLACED_NOTCHES) {
+            // Placed notches: a pull to the nearest, within the notch width
+            half_width = haptic_placed_notch_half_width(haptic_config, hand);
+            if (half_width == 0) pull = false;
+            target = layer_position_to_adc(nearest);
+          } else {
+            // Ticks: a crossing gives one short pulse against the motion,
+            // then the fader coasts; never a pull toward a tick
+            tick_out = tick_update(pull && hand, here, nearest, limit);
+            pull = false;
+          }
         } else {
           // No haptics for NO_HAPTICS mode (and an unknown mode)
           pull = false;
@@ -1256,10 +1309,12 @@ void motor_update() {
         if (pull) {
           haptic_pull(target, limit, half_width);
         } else {
-          // Also when an injection touched the fader with no hand
-          // (REG_DEBUG_TOUCH), now or earlier in this active period: no hand
-          // to feel the haptics, and an injection must never start the motor.
-          motor_coast();
+          // A tick's pulse (HAPTIC_TICKS), otherwise 0, which coasts. Also
+          // when an injection touched the fader with no hand (REG_DEBUG_TOUCH),
+          // now or earlier in this active period: no hand to feel the haptics,
+          // and an injection must never start the motor (a tick needs `pull`,
+          // so tick_out is 0 then).
+          motor_set(tick_out, true, MOTOR_IDLE_COAST);
         }
       }
       break;

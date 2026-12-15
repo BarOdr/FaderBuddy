@@ -123,16 +123,18 @@ static inline uint8_t haptic_placed_notch_nearest(const volatile uint8_t *positi
 
 // Whether a layer haptic config word may be stored: detents need a count of
 // 1-10, the centre notch a width of 1-15, the step notches 2-10 steps and a
-// width of 1-15, and the placed notches 1-4 notches and a width of 1-15; other
-// modes are not checked (an unknown mode coasts).
+// width of 1-15, the placed notches 1-4 notches and a width of 1-15, and the
+// ticks 1-4 ticks; other modes are not checked (an unknown mode coasts).
 static inline bool haptic_config_valid(uint16_t config) {
   uint8_t mode = (config & HAPTIC_MODE_bm) >> HAPTIC_MODE_bp;
   uint8_t count = (config & HAPTIC_DETENT_COUNT_bm) >> HAPTIC_DETENT_COUNT_bp;
   if (mode == HAPTIC_DETENTS) return count >= 1 && count <= 10;
   if (mode == HAPTIC_CENTRE_NOTCH) return count != 0;
   if (mode == HAPTIC_STEP_NOTCHES) return count >= 2 && count <= 10 && (config & HAPTIC_NOTCH_WIDTH_bm) != 0;
-  if (mode == HAPTIC_PLACED_NOTCHES) {
-    return count >= 1 && count <= HAPTIC_PLACED_NOTCHES_MAX && (config & HAPTIC_NOTCH_WIDTH_bm) != 0;
+  if (mode == HAPTIC_PLACED_NOTCHES || mode == HAPTIC_TICKS) {
+    // The ticks (haptic_tick.h) take the same positions and need no width
+    return count >= 1 && count <= HAPTIC_PLACED_NOTCHES_MAX &&
+           (mode == HAPTIC_TICKS || (config & HAPTIC_NOTCH_WIDTH_bm) != 0);
   }
   return true;
 }
