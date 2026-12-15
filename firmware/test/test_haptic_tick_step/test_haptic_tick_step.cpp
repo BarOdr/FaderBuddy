@@ -296,7 +296,9 @@ void test_the_window_ends_on_time_after_a_dropout() {
 // after the drive stops (also when a dropout cut the pulse short). The hand
 // then takes the cap back to where it holds it, one count
 // every `recover_passes`. One event may come at any pass: a touch dropout, a
-// config write, a tick position write, or a stalled loop.
+// config write, a tick position write, or a stalled loop. A stall is real
+// time: for its length the step is not called, the hand and the cap move on,
+// and the motor keeps the drive of the last pass, as the PWM does.
 
 enum SweepEvent : uint8_t { EV_NONE, EV_DROPOUT, EV_CONFIG_WRITE, EV_POSITION_WRITE, EV_STALL, EV_COUNT };
 
@@ -334,6 +336,7 @@ static SweepResult sweep_run(const Sweep &s) {
   int32_t speed = 0;        // its speed from the last pulse, 1/4096 count per pass
   uint16_t ms = 1000;       // millis()
   bool pulsing = false;
+  int16_t drive = 0;        // what the motor has: the last pass's output
   uint16_t pulse_start = 0;
   uint16_t rest = 0;
   const uint16_t REST_PASSES = 200;  // at the top, counted once the hand has the cap back
@@ -342,7 +345,6 @@ static SweepResult sweep_run(const Sweep &s) {
   for (uint16_t pass = 0; tail > 0 && pass < 20000; pass++) {
     if (dir < 0 && hand == 80) tail--;
     if (pass & 1) ms++;
-    if (s.event == EV_STALL && sweep_event_now(s, pass, 1)) ms += s.event_length;
 
     // The hand's script
     if (pass % s.hand_passes == 0) {
@@ -354,41 +356,48 @@ static SweepResult sweep_run(const Sweep &s) {
       }
     }
     // The hand takes the thrown cap back
-    if (!pulsing && speed == 0 && thrown != 0 && pass % s.recover_passes == 0) {
+    if (drive == 0 && speed == 0 && thrown != 0 && pass % s.recover_passes == 0) {
       thrown = (thrown > -4096 && thrown < 4096) ? 0 : thrown + (thrown > 0 ? -4096 : 4096);
     }
     int16_t cap = hand + (int16_t)(thrown / 4096);
     if (cap < 0) cap = 0;
     if (cap > 255) cap = 255;
 
-    bool on = !(s.event == EV_DROPOUT && sweep_event_now(s, pass, s.event_length));
-    if (s.event == EV_CONFIG_WRITE && sweep_event_now(s, pass, 1)) haptic_tick_disarm(t);
-    if (s.event == EV_POSITION_WRITE && sweep_event_now(s, pass, 1))
-      haptic_tick_position_write(t, &positions[0], positions[0]);
+    if (!(s.event == EV_STALL && sweep_event_now(s, pass, 2 * s.event_length))) {
+      bool on = !(s.event == EV_DROPOUT && sweep_event_now(s, pass, s.event_length));
+      if (s.event == EV_CONFIG_WRITE && sweep_event_now(s, pass, 1)) haptic_tick_disarm(t);
+      if (s.event == EV_POSITION_WRITE && sweep_event_now(s, pass, 1))
+        haptic_tick_position_write(t, &positions[0], positions[0]);
 
-    int16_t out = step(t, on, (uint8_t)cap, ms);
+      drive = step(t, on, (uint8_t)cap, ms);
 
-    // I3: no drive on a pass without the hand
-    if (!on && out != 0 && !r.failed[0]) snprintf(r.failed, sizeof r.failed, "I3: drive %d with the hand off, pass %u", out, pass);
-    if (out != 0) {
-      if (!pulsing) {
-        pulsing = true;
-        pulse_start = ms;
-        if (dir > 0) r.pulses_up++;
-        else r.pulses_down++;
-        // I2: against the hand's motion, never with it
-        if ((out > 0) != (dir < 0) && !r.failed[0])
-          snprintf(r.failed, sizeof r.failed, "I2: pulse %d with the hand moving %d, pass %u", out, dir, pass);
+      // I3: no drive on a pass without the hand
+      if (!on && drive != 0 && !r.failed[0])
+        snprintf(r.failed, sizeof r.failed, "I3: drive %d with the hand off, pass %u", drive, pass);
+      if (drive != 0) {
+        if (!pulsing) {
+          pulsing = true;
+          pulse_start = ms;
+          if (dir > 0) r.pulses_up++;
+          else r.pulses_down++;
+          // I2: against the hand's motion, never with it
+          if ((drive > 0) != (dir < 0) && !r.failed[0])
+            snprintf(r.failed, sizeof r.failed, "I2: pulse %d with the hand moving %d, pass %u", drive, dir, pass);
+        }
+        // I4: a pulse lasts at most its time budget, as the passes see it
+        if ((uint16_t)(ms - pulse_start) >= HAPTIC_TICK_PULSE_MS && !r.failed[0])
+          snprintf(r.failed, sizeof r.failed, "I4: drive %u ms into a pulse, pass %u", (unsigned)(ms - pulse_start), pass);
+      } else {
+        pulsing = false;
       }
-      // I4: a pulse lasts at most its time budget
-      if ((uint16_t)(ms - pulse_start) >= HAPTIC_TICK_PULSE_MS && !r.failed[0])
-        snprintf(r.failed, sizeof r.failed, "I4: drive %u ms into a pulse, pass %u", (unsigned)(ms - pulse_start), pass);
-      // The model: the pulse drives the cap its way...
-      speed = (out > 0 ? 1 : -1) * (int32_t)s.throw_counts * 4096 / (2 * PULSE_PASSES);
+    }
+    // The model: the motor drives the cap its way...
+    int32_t full = (int32_t)s.throw_counts * 4096 / (2 * PULSE_PASSES);
+    if (drive != 0) {
+      speed = drive > 0 ? full : -full;
     } else {
-      pulsing = false;
       // ...and the cap coasts on, slowing to a stop over twice the pulse's length
-      int32_t slowing = (int32_t)s.throw_counts * 4096 / (2 * PULSE_PASSES) / (2 * PULSE_PASSES);
+      int32_t slowing = full / (2 * PULSE_PASSES);
       if (speed > slowing) speed -= slowing;
       else if (speed < -slowing) speed += slowing;
       else speed = 0;
@@ -457,6 +466,10 @@ void test_sweep_dropouts_writes_and_stalls_at_any_pass_keep_the_invariants() {
             bool has_length = ev == EV_DROPOUT || ev == EV_STALL;
             for (uint8_t len = 0; len < (has_length ? sizeof LENGTHS : 1); len++) {
               Sweep s = {thrown, SWEEP_RECOVER[rec], SWEEP_HAND[spd], (SweepEvent)ev, 0, LENGTHS[len], 0};
+              // A stall that holds the drive for 30 ms throws the cap far
+              // past the model's 10 counts, across the second tick: outside
+              // what the rule promises for ticks this close (haptic_tick.h)
+              if (ev == EV_STALL && how_many == 2 && LENGTHS[len] > 3) continue;
               // Once, at every pass from just before the first tick's pulse
               // to well after its window (the hand is at tick + hysteresis
               // at pass 23 * hand_passes)
@@ -468,6 +481,8 @@ void test_sweep_dropouts_writes_and_stalls_at_any_pass_keep_the_invariants() {
               }
               // Again and again, at every phase
               for (uint8_t rep = 0; rep < sizeof EVERY / sizeof EVERY[0]; rep++) {
+                // (a stall leaves passes between its repeats)
+                if (ev == EV_STALL && EVERY[rep] < 4 * 2 * LENGTHS[len]) continue;
                 s.event_every = EVERY[rep];
                 for (s.event_pass = 0; s.event_pass < EVERY[rep]; s.event_pass++) sweep_check(s);
               }
