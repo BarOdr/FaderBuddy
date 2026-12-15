@@ -60,6 +60,10 @@
  *       it the motor has been off for REFRACTORY - PULSE ms and only the hand
  *       moves the fader. A crossing seen from a fresh anchor (hand just on,
  *       after a write) fires nothing on that pass.
+ *       Condition: the cap's own motion (throw-back and coast) must end
+ *       inside the window. If it outlasts it, one extra pulse along the hand's
+ *       move can follow (never a cycle: I1 still holds). The window length
+ *       is settled on hardware (machine 24 feel check).
  *   I3  Drive is 0 on the very pass the hand is off: that path returns
  *       before any drive, and leaves QUIET behind.
  *   I4  A pulse drives for less than HAPTIC_TICK_PULSE_MS of time as the
@@ -68,11 +72,15 @@
  *       left it, as in every haptic mode; the watchdog bounds that.)
  *
  * What the rule costs, on purpose:
- *   - A second tick crossed inside the window is silent (a fast sweep skips
- *     ticks), and so is a quick there-and-back inside it.
+ *   - A second tick crossed inside the window is silent, and so is a quick
+ *     there-and-back inside it. An ordinary sweep skips many: at 1 count per
+ *     4 ms (full travel in about 1 s), ticks 10 counts apart give 1 pulse of
+ *     2. The first tick in a direction is always told.
  *   - After a throw-back, the hand's next crossing of that tick the same way
  *     is silent whenever it comes, also when the hand really went away and
- *     came back without crossing another tick. A mode change ends that.
+ *     came back without crossing another tick. A mode change ends that,
+ *     and set_mode() runs once the fader has been idle for idle_duration_ms
+ *     (1000 by default), so only a return within that time is silent.
  *   - Ticks closer than a pulse's throw plus twice the hysteresis may be
  *     told once where the hand crossed two.
  */

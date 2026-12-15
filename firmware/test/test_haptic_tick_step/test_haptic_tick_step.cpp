@@ -328,6 +328,9 @@ void test_leaving_a_tick_the_fader_was_taken_on_fires_nothing() {
 // config write, a tick position write, or a stalled loop. A stall is real
 // time: for its length the step is not called, the hand and the cap move on,
 // and the motor keeps the drive of the last pass, as the PWM does.
+// Assumption: every throw ends well inside the refractory window (by about
+// 24 ms). A coast that reaches the window is outside this model; I2 states
+// that condition and the machine 24 feel check settles it.
 
 enum SweepEvent : uint8_t { EV_NONE, EV_DROPOUT, EV_CONFIG_WRITE, EV_POSITION_WRITE, EV_STALL, EV_COUNT };
 
@@ -495,10 +498,6 @@ void test_sweep_dropouts_writes_and_stalls_at_any_pass_keep_the_invariants() {
             bool has_length = ev == EV_DROPOUT || ev == EV_STALL;
             for (uint8_t len = 0; len < (has_length ? sizeof LENGTHS : 1); len++) {
               Sweep s = {thrown, SWEEP_RECOVER[rec], SWEEP_HAND[spd], (SweepEvent)ev, 0, LENGTHS[len], 0};
-              // A stall that holds the drive for 30 ms throws the cap far
-              // past the model's 10 counts, across the second tick: outside
-              // what the rule promises for ticks this close (haptic_tick.h)
-              if (ev == EV_STALL && how_many == 2 && LENGTHS[len] > 3) continue;
               // Once, at every pass from just before the first tick's pulse
               // to well after its window (the hand is at tick + hysteresis
               // at pass 23 * hand_passes)

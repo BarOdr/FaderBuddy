@@ -337,8 +337,8 @@ Mode get_mode() {
 }
 
 void set_mode(Mode mode) {
-  // (the cast: a mode is 3 bits, and without it the shift's int is sign-extended
-  // into all four bytes of `state`; same value, a byte's work, flash)
+  // (the cast: a mode is 3 bits and never negative; without it the shift's int
+  // is widened into all four bytes of `state`; same value, a byte's work, flash)
   state = (state & ~STATE_MODE_bm) | (uint8_t)(mode << STATE_MODE_bp);
   haptic_tick_reset(ticks);
 
