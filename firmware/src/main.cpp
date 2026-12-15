@@ -337,7 +337,9 @@ Mode get_mode() {
 }
 
 void set_mode(Mode mode) {
-  state = (state & ~STATE_MODE_bm) | (mode << STATE_MODE_bp);
+  // (the cast: a mode is 3 bits, and without it the shift's int is sign-extended
+  // into all four bytes of `state`; same value, a byte's work, flash)
+  state = (state & ~STATE_MODE_bm) | (uint8_t)(mode << STATE_MODE_bp);
   haptic_tick_disarm(ticks);
 
   if (mode != MODE_REMOTE_MOVEMENT_IN_PROGRESS) {
@@ -1045,10 +1047,15 @@ static void haptic_pull(uint16_t target, int16_t limit, int16_t half_width) {
 }
 
 // HAPTIC_TICKS for one control tick (haptic_tick_step()). Out of line:
-// inlined into motor_update() it costs more flash than the call.
+// inlined into motor_update() it costs more flash than the call. The empty
+// asm hides from the compiler that `t` is always &ticks, so it reaches the
+// fields through the Z register (2-byte ldd/std) instead of by absolute
+// address (4-byte lds/sts); the same code otherwise (flash).
 __attribute__((noinline)) static int16_t tick_update(bool on, uint8_t here, uint8_t nearest, int16_t limit,
                                                      uint16_t now) {
-  return haptic_tick_step(ticks, on, here, nearest, limit, now);
+  HapticTick *t = &ticks;
+  __asm__("" : "+z"(t));
+  return haptic_tick_step(*t, on, here, nearest, limit, now);
 }
 
 void motor_update() {
