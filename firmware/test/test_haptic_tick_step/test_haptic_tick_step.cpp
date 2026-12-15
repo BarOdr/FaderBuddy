@@ -100,10 +100,17 @@ void test_a_real_move_back_after_the_window_fires_again() {
   TEST_ASSERT_EQUAL_INT16(L, step(t, true, 100 - H, 300));
 }
 
-void test_the_refractory_window_covers_the_pulse_and_a_settle() {
-  TEST_ASSERT_TRUE(HAPTIC_TICK_REFRACTORY_MS >= 40);
-  TEST_ASSERT_TRUE(HAPTIC_TICK_REFRACTORY_MS <= 60);
-  TEST_ASSERT_TRUE(HAPTIC_TICK_REFRACTORY_MS > HAPTIC_TICK_PULSE_MS);
+void test_the_window_outlasts_the_pulse_then_ends() {
+  // Behaviour, not the constants (they will be tuned on machine 24): right
+  // after the pulse's last millisecond a crossing is still quiet; when the
+  // window is over a crossing fires again
+  positions[0] = 100;
+  positions[1] = 130;
+  count = 2;
+  HapticTick t = armed_at(90, 0);
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 10));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 133, 10 + HAPTIC_TICK_PULSE_MS));
+  TEST_ASSERT_EQUAL_INT16(L, step(t, true, 127, 10 + HAPTIC_TICK_REFRACTORY_MS));
 }
 
 void test_the_hand_leaving_mid_pulse_stops_the_drive_at_once() {
@@ -525,7 +532,7 @@ int main(int, char **) {
   RUN_TEST(test_a_stalled_loop_does_not_lengthen_the_pulse);
   RUN_TEST(test_the_pulse_pushing_the_fader_back_across_fires_no_second_pulse);
   RUN_TEST(test_a_real_move_back_after_the_window_fires_again);
-  RUN_TEST(test_the_refractory_window_covers_the_pulse_and_a_settle);
+  RUN_TEST(test_the_window_outlasts_the_pulse_then_ends);
   RUN_TEST(test_the_hand_leaving_mid_pulse_stops_the_drive_at_once);
   RUN_TEST(test_a_touch_blocked_by_an_injection_never_pulses);
   RUN_TEST(test_a_long_hold_never_starts_the_pulse_again);
