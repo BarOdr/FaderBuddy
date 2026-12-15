@@ -156,7 +156,7 @@ static inline int16_t haptic_tick_pulse(uint8_t prev, uint8_t now, int16_t limit
 // haptic_tick_step(). Zero is disarmed, idle, nothing told.
 struct HapticTick {
   uint8_t anchor;       // where the hand last was on a known side of the ticks
-  bool armed;      // anchor is current; cleared by a write or a mode change
+  volatile bool armed;  // anchor is current; cleared by a write, from the I2C ISR too
   uint8_t phase;        // HAPTIC_TICK_IDLE / QUIET / PULSING
   uint8_t told;         // the tick the last pulse told the hand, 0 for none
   bool told_down;       // that crossing went down (its pulse pushed up)
