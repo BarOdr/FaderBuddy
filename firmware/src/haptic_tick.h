@@ -170,6 +170,12 @@ struct HapticTick {
 // tick with no hand movement.
 static inline void haptic_tick_disarm(HapticTick &t) { t.armed = false; }
 
+// Disarm and forget what was told: for set_mode(), when the fader may be
+// moved by something other than the hand (a remote move) or has been let go
+// for the idle time, so the hand's next crossing is a new one. (Contract
+// only for now: nothing is kept as told yet.)
+static inline void haptic_tick_reset(HapticTick &t) { haptic_tick_disarm(t); }
+
 // Write one tick position (REG_LAYER_NOTCHES) for the fader stepped by `t`,
 // and disarm: a tick moved between the anchor and a held fader would
 // otherwise fire with no hand movement. Safe from the I2C ISR: the step

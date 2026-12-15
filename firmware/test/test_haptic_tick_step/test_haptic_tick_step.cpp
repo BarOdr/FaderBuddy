@@ -1,10 +1,13 @@
 // Host tests of the ticks' state machine (HAPTIC_TICKS, haptic_tick_step() in
 // firmware/src/haptic_tick.h), as the firmware steps it once per control tick:
-// arming, the pulse timed in milliseconds, the refractory window that keeps a
-// pulse from firing itself again, the hand leaving, disarming, and ticks at the
-// ends of the travel.
+// arming, the pulse timed in milliseconds, the window that keeps a pulse from
+// firing itself again, what was told, the hand leaving, disarming, ticks at
+// the ends of the travel, and scripted sweeps of the invariants I1-I4 written
+// at the top of haptic_tick.h.
 //
 //   pio test -e native_test
+
+#include <stdio.h>
 
 #include <unity.h>
 
@@ -198,6 +201,196 @@ void test_the_tick_drive_is_capped_below_the_strongest_strength() {
   TEST_ASSERT_EQUAL_INT16(-HAPTIC_TICK_MAX_DRIVE, haptic_tick_step(t, true, 104, 100, 254, 1));
 }
 
+void test_a_light_finger_pushed_back_by_the_pulse_feels_one_tick_not_a_wall() {
+  // Gate 2 finding 1 (I1): a light finger pushes up across the tick, the
+  // pulse throws the cap back across it, and the finger brings it up again
+  // after the window. That is the same crossing, already told: nothing, however
+  // often the cap comes back
+  ticks_at(100);
+  HapticTick t = armed_at(90, 0);
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 10));
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 97, 13));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 97, 10 + HAPTIC_TICK_PULSE_MS));
+  uint16_t ms = 10 + HAPTIC_TICK_REFRACTORY_MS + 10;
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 103, ms));
+  // Not thrown back this time (nothing fired); the finger goes on up
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 110, ms + 100));
+}
+
+void test_a_real_move_back_across_after_a_throw_back_still_ticks() {
+  // What was told is one crossing, not the tick for good: the hand really
+  // going back down across it, and up again, feels both
+  ticks_at(100);
+  HapticTick t = armed_at(90, 0);
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 10));
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 97, 13));
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 103, 200));  // the same crossing again
+  TEST_ASSERT_EQUAL_INT16(L, step(t, true, 97, 400));   // the hand goes back down
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 600)); // and up
+}
+
+void test_a_mode_change_forgets_what_was_told() {
+  // set_mode(): the fader may have been moved by a remote move, or was let go
+  // for the idle time. The hand's next crossing is a new one
+  ticks_at(100);
+  HapticTick t = armed_at(90, 0);
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 10));
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 97, 13));
+  haptic_tick_reset(t);
+  TEST_ASSERT_EQUAL_INT16(0, step(t, true, 97, 500));
+  TEST_ASSERT_EQUAL_INT16(-L, step(t, true, 103, 501));
+}
+
+// ---------------------------------------------------------------------------
+// Scripted sweeps: the invariants I1-I4 of haptic_tick.h under a simple model
+// of the cap. The hand takes the fader at 80, moves it up to 120, rests, and
+// moves it down to 80, one count every `hand_passes` control passes (2 per
+// ms). A pulse throws the cap `throw_counts` (0-10) the pulse's way over its
+// length; the hand then takes the cap back to where it holds it, one count
+// every `recover_passes`. One event may come at any pass: a touch dropout, a
+// config write, a tick position write, or a stalled loop.
+
+enum SweepEvent : uint8_t { EV_NONE, EV_DROPOUT, EV_CONFIG_WRITE, EV_POSITION_WRITE, EV_STALL, EV_COUNT };
+
+struct Sweep {
+  uint8_t throw_counts;     // how far a whole pulse throws the cap
+  uint8_t recover_passes;   // passes per count the hand regains
+  uint8_t hand_passes;      // passes per count of the hand's move
+  SweepEvent event;
+  uint16_t event_pass;      // the pass the event comes at
+  uint8_t event_length;     // a dropout's passes, a stall's milliseconds
+  uint16_t event_every;     // 0: once; else again every so many passes
+};
+
+struct SweepResult {
+  uint8_t pulses_up;    // pulses begun while the hand moved up (or rested after)
+  uint8_t pulses_down;  // pulses begun while the hand moved down
+  char failed[96];      // the first invariant broken, "" for none
+};
+
+static const uint16_t PULSE_PASSES = HAPTIC_TICK_PULSE_MS * 2;
+
+static bool sweep_event_now(const Sweep &s, uint16_t pass, uint8_t length) {
+  if (s.event == EV_NONE || pass < s.event_pass) return false;
+  uint16_t since = pass - s.event_pass;
+  if (s.event_every) since %= s.event_every;
+  return since < length;
+}
+
+static SweepResult sweep_run(const Sweep &s) {
+  SweepResult r = {};
+  HapticTick t = {};
+  int16_t hand = 80;
+  int8_t dir = 1;           // the hand's direction, kept while it rests
+  int16_t thrown_16 = 0;    // the cap's displacement by pulses, in 1/16 count
+  uint16_t ms = 1000;       // millis()
+  bool pulsing = false;
+  uint16_t pulse_start = 0;
+  uint16_t rest = 0;
+  const uint16_t REST_PASSES = 200;  // at the top, counted once the hand has the cap back
+  uint16_t tail = 300;               // passes after the hand is back at 80
+
+  for (uint16_t pass = 0; tail > 0 && pass < 20000; pass++) {
+    if (dir < 0 && hand == 80) tail--;
+    if (pass & 1) ms++;
+    if (s.event == EV_STALL && sweep_event_now(s, pass, 1)) ms += s.event_length;
+
+    // The hand's script
+    if (pass % s.hand_passes == 0) {
+      if (dir > 0 && hand < 120) hand++;
+      else if (dir > 0 && (rest < REST_PASSES || thrown_16 != 0)) rest += thrown_16 == 0 ? s.hand_passes : 0;
+      else if (hand > 80) {
+        dir = -1;
+        hand--;
+      }
+    }
+    // The hand takes the thrown cap back
+    if (!pulsing && thrown_16 != 0 && pass % s.recover_passes == 0) {
+      int16_t step_16 = thrown_16 > 0 ? -16 : 16;
+      thrown_16 = (thrown_16 > -16 && thrown_16 < 16) ? 0 : thrown_16 + step_16;
+    }
+    int16_t cap = hand + thrown_16 / 16;
+    if (cap < 0) cap = 0;
+    if (cap > 255) cap = 255;
+
+    bool on = !(s.event == EV_DROPOUT && sweep_event_now(s, pass, s.event_length));
+    if (s.event == EV_CONFIG_WRITE && sweep_event_now(s, pass, 1)) haptic_tick_disarm(t);
+    if (s.event == EV_POSITION_WRITE && sweep_event_now(s, pass, 1))
+      haptic_tick_position_write(t, &positions[0], positions[0]);
+
+    int16_t out = step(t, on, (uint8_t)cap, ms);
+
+    // I3: no drive on a pass without the hand
+    if (!on && out != 0 && !r.failed[0]) snprintf(r.failed, sizeof r.failed, "I3: drive %d with the hand off, pass %u", out, pass);
+    if (out != 0) {
+      if (!pulsing) {
+        pulsing = true;
+        pulse_start = ms;
+        if (dir > 0) r.pulses_up++;
+        else r.pulses_down++;
+        // I2: against the hand's motion, never with it
+        if ((out > 0) != (dir < 0) && !r.failed[0])
+          snprintf(r.failed, sizeof r.failed, "I2: pulse %d with the hand moving %d, pass %u", out, dir, pass);
+      }
+      // I4: a pulse lasts at most its time budget
+      if ((uint16_t)(ms - pulse_start) >= HAPTIC_TICK_PULSE_MS && !r.failed[0])
+        snprintf(r.failed, sizeof r.failed, "I4: drive %u ms into a pulse, pass %u", (unsigned)(ms - pulse_start), pass);
+      // The model: the pulse throws the cap its way
+      thrown_16 += (out > 0 ? 1 : -1) * (int16_t)s.throw_counts * 16 / (int16_t)PULSE_PASSES;
+    } else {
+      pulsing = false;
+    }
+  }
+  // I1: one hand crossing of a tick, at most one pulse (each tick is crossed
+  // once up and once down)
+  if ((r.pulses_up > count || r.pulses_down > count) && !r.failed[0])
+    snprintf(r.failed, sizeof r.failed, "I1: %u pulses up, %u down for %u ticks", r.pulses_up, r.pulses_down, count);
+  return r;
+}
+
+static const uint8_t SWEEP_RECOVER[] = {1, 40, 120};  // 120: back across the tick long after the window
+static const uint8_t SWEEP_HAND[] = {2, 8, 40};
+
+static void sweep_check(const Sweep &s) {
+  SweepResult r = sweep_run(s);
+  if (!r.failed[0]) return;
+  char message[224];
+  snprintf(message, sizeof message, "%s [ticks %u, throw %u, recover %u, hand %u, event %u at pass %u length %u every %u]",
+           r.failed, count, s.throw_counts, s.recover_passes, s.hand_passes, s.event, s.event_pass, s.event_length,
+           s.event_every);
+  TEST_FAIL_MESSAGE(message);
+}
+
+// One tick, or two as close as a full throw allows without one pulse carrying
+// the cap back across the other
+static void sweep_ticks(uint8_t how_many) {
+  positions[0] = 100;
+  positions[1] = 116;
+  count = how_many;
+}
+
+void test_sweep_whatever_the_pulse_does_to_the_cap_the_invariants_hold() {
+  for (uint8_t how_many = 1; how_many <= 2; how_many++) {
+    sweep_ticks(how_many);
+    for (uint8_t thrown = 0; thrown <= 10; thrown++) {
+      for (uint8_t rec = 0; rec < sizeof SWEEP_RECOVER; rec++) {
+        for (uint8_t spd = 0; spd < sizeof SWEEP_HAND; spd++) {
+          Sweep s = {thrown, SWEEP_RECOVER[rec], SWEEP_HAND[spd], EV_NONE, 0, 0, 0};
+          sweep_check(s);
+          // Alive: with a hand slower than the window every tick is told once
+          // each way, whatever the throw
+          if (s.hand_passes < 8) continue;
+          SweepResult r = sweep_run(s);
+          char m[96];
+          snprintf(m, sizeof m, "throw %u, recover %u, hand %u: %u up, %u down", thrown, s.recover_passes, s.hand_passes, r.pulses_up, r.pulses_down);
+          TEST_ASSERT_EQUAL_MESSAGE(count, r.pulses_up, m);
+          TEST_ASSERT_EQUAL_MESSAGE(count, r.pulses_down, m);
+        }
+      }
+    }
+  }
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_the_first_step_under_a_hand_arms_and_fires_nothing);
@@ -216,5 +409,9 @@ int main(int, char **) {
   RUN_TEST(test_a_tick_at_the_top_end_never_fires);
   RUN_TEST(test_ticks_inside_the_travel_fire_alongside_an_end_tick);
   RUN_TEST(test_the_tick_drive_is_capped_below_the_strongest_strength);
+  RUN_TEST(test_a_light_finger_pushed_back_by_the_pulse_feels_one_tick_not_a_wall);
+  RUN_TEST(test_a_real_move_back_across_after_a_throw_back_still_ticks);
+  RUN_TEST(test_a_mode_change_forgets_what_was_told);
+  RUN_TEST(test_sweep_whatever_the_pulse_does_to_the_cap_the_invariants_hold);
   return UNITY_END();
 }
