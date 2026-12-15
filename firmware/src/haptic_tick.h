@@ -75,8 +75,6 @@
  *     came back without crossing another tick. A mode change ends that.
  *   - Ticks closer than a pulse's throw plus twice the hysteresis may be
  *     told once where the hand crossed two.
- *
- * (The step below is being brought to this rule: the Gate 2 findings on #13.)
  */
 
 #pragma once
@@ -204,6 +202,11 @@ static inline int16_t haptic_tick_step(HapticTick &t, bool on, uint8_t here, uin
     t.armed = on;
     t.anchor = here;
     phase &= HAPTIC_TICK_QUIET;
+  } else if (t.anchor == nearest) {
+    // Taken exactly on a tick: no side yet. The hysteresis clear of it, that is
+    // the side. (One compare for both ways; 254 or 255 counts away reads as
+    // near, and nothing is past a tick from there anyway.)
+    if ((uint8_t)(here - nearest + (HAPTIC_TICK_HYSTERESIS - 1)) > 2 * (HAPTIC_TICK_HYSTERESIS - 1)) t.anchor = here;
   } else if (haptic_tick_past(t.anchor, here, nearest, HAPTIC_TICK_HYSTERESIS)) {
     bool down = here < t.anchor;
     t.anchor = here;
