@@ -360,6 +360,14 @@ void set_mode(Mode mode) {
   }
 }
 
+// Into MODE_INPUT_IDLE as if the fader had been idle for idle_duration_ms
+// already at `now`, so the idle report is due at once (the end of a move, a
+// double tap). One copy for the three callers (flash).
+__attribute__((noinline)) static void set_mode_idle_at(uint32_t now) {
+  input_last_change_millis = now - idle_duration_ms;
+  set_mode(MODE_INPUT_IDLE);
+}
+
 // ============================================================================
 // Motor drive
 // ============================================================================
@@ -534,7 +542,7 @@ void onI2cRequest() {
       // Return haptic config for the previously queried layer (16 bits, big-endian)
       i2c_write_u16(layer_haptic_configs[queried_layer]);
   } else if (r == REG_LAYER_NOTCHES) {
-      for (uint8_t i = 0; i < HAPTIC_PLACED_NOTCHES_MAX; i++) Wire.write(layer_notches[queried_layer][i]);
+      Wire.write((const uint8_t *)layer_notches[queried_layer], HAPTIC_PLACED_NOTCHES_MAX);
   }
 }
 
@@ -1150,8 +1158,7 @@ void motor_update() {
         if (timeout_error_q8 < 0) timeout_error_q8 = -timeout_error_q8;
         if (timeout_error_q8 <= ((int32_t)MOVE_TIMEOUT_TOLERANCE << MOVE_POS_SHIFT)) {
           motor_coast();
-          input_last_change_millis = now - idle_duration_ms;
-          set_mode(Mode::MODE_INPUT_IDLE);
+          set_mode_idle_at(now);
         } else {
           set_mode(Mode::MODE_ERROR);
         }
@@ -1220,9 +1227,8 @@ void motor_update() {
               position_window_lower = move_q8_to_int(input_pos_q8) - WINDOW_SIZE / 2;
               position_window_upper = position_window_lower + WINDOW_SIZE;
             }
-            input_last_change_millis = now - idle_duration_ms;
             move_brake_end(move_brake);
-            set_mode(Mode::MODE_INPUT_IDLE);
+            set_mode_idle_at(now);
           }
         }
       }
@@ -1785,9 +1791,8 @@ void touch_refresh(int8_t sensed) {
   TouchEdge edge = touch_update(touch_sources, now, (state & STATE_TOUCH_bm) != 0);
   state = touch_state_bits(state, touch_sources);
   interrupts();
+  if (edge != TOUCH_EDGE_NONE) touch_state_change_millis = now;  // either edge (one store, flash)
   if (TOUCH_EDGE_DETECT == edge) {
-    touch_state_change_millis = now;
-
     // Tap detection
     if (tap_state == TAP_NONE) {
       // First tap touch detected
@@ -1805,8 +1810,6 @@ void touch_refresh(int8_t sensed) {
       }
     }
   } else if (TOUCH_EDGE_RELEASE == edge) {
-    touch_state_change_millis = now;
-
     // Tap detection: validate tap on release
     if (tap_state == TAP_FIRST_PRESSED || tap_state == TAP_SECOND_PRESSED) {
       uint32_t tap_duration = now - tap_timestamp;
@@ -1835,8 +1838,7 @@ void touch_refresh(int8_t sensed) {
           reset_tap_detection();
 
           // Force state to idle after double-tap completion
-          input_last_change_millis = now - idle_duration_ms;
-          set_mode(MODE_INPUT_IDLE);
+          set_mode_idle_at(now);
         }
       } else {
         // Invalid tap (too long or too much movement)
