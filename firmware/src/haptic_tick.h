@@ -9,7 +9,76 @@
  *
  * Positions are on the 0-255 scale of REG_LAYER_TARGET, as REG_LAYER_NOTCHES
  * holds them (the ticks reuse that register).
+ *
+ * THE RULE (haptic_tick_step(), once per control pass)
+ *
+ * What the step keeps (struct HapticTick):
+ *   anchor  where the hand last was on a known side of the ticks
+ *   told    the last crossing a pulse told the hand: which tick, which way
+ *   phase   IDLE, PULSING or QUIET; PULSING and QUIET are the window, timed
+ *           from the moment the pulse fired
+ *   armed   the anchor is current
+ *
+ * A crossing is the fader going from the anchor to at least the hysteresis
+ * past the nearest tick (haptic_tick_past()). Every crossing moves the anchor
+ * to where the fader is. What else it does depends on the state:
+ *
+ *   UNARMED   no hand, or a write or mode change since the last pass.
+ *             Drive 0. A pass with the hand on: anchor = here, armed; that
+ *             pass fires nothing.
+ *   IDLE      armed, no window. A crossing equal to `told` (same tick, same
+ *             way) does nothing: it is the crossing already told, come round
+ *             again. Any other crossing fires: told = this crossing, the
+ *             pulse starts against the motion, -> PULSING.
+ *   PULSING   drive on. A crossing fires nothing (it is the pulse throwing
+ *             the cap back, or too soon after it). HAPTIC_TICK_PULSE_MS after
+ *             the fire -> QUIET.
+ *   QUIET     drive 0. A crossing fires nothing (the cap settling, the hand
+ *             taking it forward again). HAPTIC_TICK_REFRACTORY_MS after the
+ *             fire -> IDLE.
+ *
+ *   Hand off, or disarmed by a write (config, tick position), in any state:
+ *   drive 0 on that pass and -> UNARMED. PULSING becomes QUIET: the pulse
+ *   never resumes. The window keeps running on its own time and `told` is
+ *   kept, so a one-pass touch dropout or a write changes nothing but the
+ *   anchor.
+ *   A mode change (haptic_tick_reset(), from set_mode()) also forgets `told`:
+ *   a remote move may have put the fader anywhere, or it was let go for the
+ *   idle time, so the hand's next crossing is a new one.
+ *   An anchor exactly on a tick is on neither side: it moves to where the
+ *   fader is once that is the hysteresis clear of the tick, firing nothing.
+ *
+ * Invariants, and why each holds:
+ *   I1  One hand crossing, at most one pulse, whatever the pulse does to the
+ *       cap. After a fire the same tick the same way is `told`; it can fire
+ *       again only after another crossing fired, and that needs the fader
+ *       back across a tick outside the window (I2: the hand did that).
+ *       Neither a dropout nor a write clears `told`.
+ *   I2  Every pulse answers a move of the hand across a tick, against that
+ *       move; the board's own motion never fires. The pulse's throw-back
+ *       and the settle fall inside the window, where nothing fires; outside
+ *       it the motor has been off for REFRACTORY - PULSE ms and only the hand
+ *       moves the fader. A crossing seen from a fresh anchor (hand just on,
+ *       after a write) fires nothing on that pass.
+ *   I3  Drive is 0 on the very pass the hand is off: that path returns
+ *       before any drive, and leaves QUIET behind.
+ *   I4  A pulse drives for less than HAPTIC_TICK_PULSE_MS of time as the
+ *       passes see it: PULSING ends on the first pass at or past that, however
+ *       few passes ran. (During a stalled loop the PWM stays as the last pass
+ *       left it, as in every haptic mode; the watchdog bounds that.)
+ *
+ * What the rule costs, on purpose:
+ *   - A second tick crossed inside the window is silent (a fast sweep skips
+ *     ticks), and so is a quick there-and-back inside it.
+ *   - After a throw-back, the hand's next crossing of that tick the same way
+ *     is silent whenever it comes, also when the hand really went away and
+ *     came back without crossing another tick. A mode change ends that.
+ *   - Ticks closer than a pulse's throw plus twice the hysteresis may be
+ *     told once where the hand crossed two.
+ *
+ * (The step below is being brought to this rule: the Gate 2 findings on #13.)
  */
+
 
 #pragma once
 
@@ -29,10 +98,9 @@
 #define HAPTIC_TICK_PULSE_MS (8)
 
 // How long after a tick fires no other can, in milliseconds: the pulse and a
-// settle. The pulse pushes the cap back a few counts under a light touch,
-// often back across the tick, and the hand then takes it forward again; a
-// crossing inside this window only moves the anchor, so the fader never
-// buzzes at a tick and is never held there. To be tuned on machine 24.
+// settle (the window, PULSING then QUIET in the rule above). It has to cover
+// everything the pulse itself does to the cap; what moves the fader after it
+// is taken to be the hand. To be tuned on machine 24.
 #define HAPTIC_TICK_REFRACTORY_MS (50)
 
 // The most a tick's pulse drives, below the strongest strength's
@@ -118,8 +186,9 @@ static inline void haptic_tick_position_write(HapticTick &t, volatile uint8_t *s
 // `now_ms` millis().
 //
 // A crossing fires a pulse against the motion, capped at
-// HAPTIC_TICK_MAX_DRIVE, for HAPTIC_TICK_PULSE_MS of time (a stalled loop
-// does not lengthen it). For HAPTIC_TICK_REFRACTORY_MS from the fire a
+// HAPTIC_TICK_MAX_DRIVE, for HAPTIC_TICK_PULSE_MS of time as the passes see
+// it: the first pass at or past that stops it (during a stalled loop the PWM
+// stays on, as in every haptic mode). For HAPTIC_TICK_REFRACTORY_MS from the fire a
 // crossing only moves the anchor: the pulse pushing the cap back across the
 // tick, and the hand taking it forward again, fire nothing. The hand leaving
 // stops the drive at once and disarms.
