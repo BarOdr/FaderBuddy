@@ -51,6 +51,11 @@ for production purposes.
 
 ## Firmware (ATtiny1616)
 
+### Unreleased
+
+- Touch sensing recovers from a failed PTC calibration instead of staying dead
+  until a power cycle.
+
 ### 1.6
 
 - Haptics can work over part of the travel. `LAYER_HAPTIC_CONFIG` (0x0F) takes
