@@ -483,7 +483,7 @@ speed limit, no stall ramp and no take-up ceiling. Only two things differ:
     the hand. Hosts should keep the width well below that.
   - Narrow widths: the notch acts only beyond the move deadband, so a width
     of 1-2 units (8-16 counts) is at or under the deadband of faders
-    calibrated to 16-20 counts and never pulls under the hand; only the
+    calibrated to 16-20 counts (up to 1.13) and never pulls under the hand; only the
     release snap remains, as for the centre notch. Keep the width at least
     deadband/8 + 2 units (4-6 is the planned range).
   - Stall exposure is as for detents, but only within a notch while held.
@@ -623,10 +623,14 @@ derivation asks for more (`MOTORCAL_DEADBAND_HI` in `motorcal_derive.h`, 20
 before): a window of 20 let a quick unit stop 5 of the 255 position counts from
 its target. The estimate above dates from the time before the smooth profile;
 its brake brings the carriage in at the floor speed, which the bridge brake
-stops inside 8 counts on the bench board (see "Cruise and brake"). It is not a
-promise for every unit. One that cannot stop within 8 shows it as dithering or
-as moves that take the whole timeout; raise the bound for it
-(`-DMOTORCAL_DEADBAND_HI=12`). The haptics use the same window, so on a unit
+stops inside 8 counts on the bench board below about 1400 counts/s (see
+"Cruise and brake"). A quick unit's floor can be 1500, above that, so stepping
+past the target and back is a likely result there. One that cannot stop within
+8 dithers until the timeout, which ends in idle or, when it is more than
+`MOVE_TIMEOUT_TOLERANCE` off at that moment, in `MODE_ERROR`; raise the bound
+for it (`-DMOTORCAL_DEADBAND_HI=12`). The timeout does not cover the haptics:
+a detent or step notch pulling a released fader could dither for as long as
+the board stays in INPUT_ACTIVE. The haptics use the same window, so on a unit
 that had a wider one a notch now starts closer to its centre and holds more
 firmly.
 

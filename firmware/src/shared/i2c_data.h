@@ -642,7 +642,7 @@ enum HapticMode : uint8_t {
 // widens to the whole travel only once the touch has been released for 50 ms,
 // so a touch glitch does not kick. The notch acts beyond the move deadband,
 // so a width of 1-2 (8-16 counts) never pulls under the hand on a fader whose
-// deadband is 16-20 counts; keep it at least deadband/8 + 2. Other modes
+// deadband is 16-20 counts (up to 1.13); keep it at least deadband/8 + 2. Other modes
 // ignore the field (it is not checked); hosts should send 0.
 //
 // HAPTIC_PLACED_NOTCHES uses the same field for the half-width of its notches,
