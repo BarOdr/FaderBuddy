@@ -446,9 +446,10 @@ speed limit, no stall ramp and no take-up ceiling. Only two things differ:
   it never reaches full strength, and 5 reaches it at exactly one count (24).
   A fader released near the window's outer edge may stay there, its faded
   drive below breakaway, by design.
-  - The window starts after each fader's calibrated deadband (8-20 counts),
-    not at the default 8. At deadband 20, width 6 peaks at about 14/16 of
-    full strength, so faders can feel slightly different.
+  - The window starts after each fader's calibrated deadband (8-20 counts up
+    to 1.13, 8 since 1.14), not at the default 8. At deadband 20, width
+    6 peaks at about 14/16 of full strength, so up to 1.13 faders could feel
+    slightly different.
   - A fader released inside the window is pulled to the centre, so a resting
     position within about the deadband to 32 counts of centre is not kept
     once the hand lifts (a UX choice for Bartek: "clear but not sticky" vs
@@ -482,7 +483,7 @@ speed limit, no stall ramp and no take-up ceiling. Only two things differ:
     the hand. Hosts should keep the width well below that.
   - Narrow widths: the notch acts only beyond the move deadband, so a width
     of 1-2 units (8-16 counts) is at or under the deadband of faders
-    calibrated to 16-20 counts and never pulls under the hand; only the
+    calibrated to 16-20 counts (up to 1.13) and never pulls under the hand; only the
     release snap remains, as for the centre notch. Keep the width at least
     deadband/8 + 2 units (4-6 is the planned range).
   - Stall exposure is as for detents, but only within a notch while held.
@@ -617,6 +618,22 @@ correction of 5-8 ADC counts at 450-560 ADC/s implies **9-18 ms end to end**,
 two to three times the coast alone. `MOTORCAL_STOP_TIME_MS` is 15 ms for that
 reason; sizing it at 6 produced a window a looser fader could not land in.
 
+**Since firmware 1.14 the window is 8 counts on every unit**, also where the
+derivation asks for more (`MOTORCAL_DEADBAND_HI` in `motorcal_derive.h`, 20
+before): a window of 20 let a quick unit stop 5 of the 255 position counts from
+its target. The estimate above dates from the time before the smooth profile;
+its brake brings the carriage in at the floor speed, which the bridge brake
+stops inside 8 counts on the bench board below about 1400 counts/s (see
+"Cruise and brake"). A quick unit's floor can be 1500, above that, so stepping
+past the target and back is a likely result there. One that cannot stop within
+8 dithers until the timeout, which ends in idle or, when it is more than
+`MOVE_TIMEOUT_TOLERANCE` off at that moment, in `MODE_ERROR`; raise the bound
+for it (`-DMOTORCAL_DEADBAND_HI=12`). The timeout does not cover the haptics:
+a detent or step notch pulling a released fader could dither for as long as
+the board stays in INPUT_ACTIVE. The haptics use the same window, so on a unit
+that had a wider one a notch now starts closer to its centre and holds more
+firmly.
+
 Prefer a slightly larger deadband: too small causes dithering and timeouts;
 too large leaves a position error of 2-5 LSB in the host's 8-bit position.
 
@@ -745,7 +762,7 @@ half-measured fader is worse than an un-measured one.
 breakaway, k  ->  straight into the feedforward, u_ff = bd + v_ref/k
 KV            =  1.16 / k        (holds the inner loop's gain k*KV constant)
 vel_min       =  clamp(1.25 * vjump, 200, 1500)
-deadband      =  clamp(vel_min * 15 ms, 8, 20)
+deadband      =  clamp(vel_min * 15 ms, 8, 8)      # upper bound 20 up to 1.13
 takeup        =  max(130, max_dir(bd + vel_min/k) + 20)
 ```
 

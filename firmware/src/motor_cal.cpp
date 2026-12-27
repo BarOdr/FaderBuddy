@@ -17,6 +17,7 @@
 
 #include "motor_cal.h"
 #include "motor_control.h"
+#include "motorcal_derive.h"
 #include "motorcal_plausible.h"
 
 MotorCalData motor_cal = {0, {0, 0}, {0, 0}, {0, 0}};
@@ -35,17 +36,9 @@ MotorCalData motor_cal = {0, {0, 0}, {0, 0}, {0, 0}};
 // across units by scaling KV with 1/k: MOVE_KV_LOOP_GAIN_Q16 (move_law.h),
 // 1.16, what the reference unit ran at.
 
-// Bounds on the derived velocity floor (1.25x the Stribeck jump).
-#define MOTORCAL_VEL_MIN_LO (200)
-#define MOTORCAL_VEL_MIN_HI (1500)
-
-// Time from the carriage reaching the deadband to actually stopping -
-// reaction + detection + coast, not coast alone (see ABOUT_MOTOR_CONTROL.md).
-#define MOTORCAL_STOP_TIME_MS (15)       // ms
+// The velocity floor, the on-target window and their bounds are in
+// motorcal_derive.h.
 #define MOTORCAL_TAKEUP_MARGIN (20)      // take-up ceiling sits this far above FF
-// Bounds on the derived on-target window.
-#define MOTORCAL_DEADBAND_LO (8)         // ADC counts
-#define MOTORCAL_DEADBAND_HI (20)
 
 // Measurement procedure: park, ramp to breakaway, then dwell at two duties
 // above breakaway for a two-point fit of k. Runs alternate direction, so each
@@ -146,15 +139,9 @@ void apply_motor_calibration() {
   // The Stribeck jump is the slowest the mechanism moves at all, so it floors
   // both the velocity reference and the on-target window: the fader cannot
   // correct by less than the distance it covers before it can be stopped.
-  uint16_t vel_min = vjump + vjump / 4;  // 1.25x, for margin above the floor
-  if (vel_min < MOTORCAL_VEL_MIN_LO) vel_min = MOTORCAL_VEL_MIN_LO;
-  if (vel_min > MOTORCAL_VEL_MIN_HI) vel_min = MOTORCAL_VEL_MIN_HI;
+  uint16_t vel_min = motorcal_vel_min(vjump);
   move_law.vel_min = vel_min;
-
-  uint16_t deadband = (uint16_t)(((uint32_t)vel_min * MOTORCAL_STOP_TIME_MS + 500) / 1000);
-  if (deadband < MOTORCAL_DEADBAND_LO) deadband = MOTORCAL_DEADBAND_LO;
-  if (deadband > MOTORCAL_DEADBAND_HI) deadband = MOTORCAL_DEADBAND_HI;
-  move_law.deadband = deadband;
+  move_law.deadband = motorcal_deadband(vel_min);
 
   // Take-up ceiling: limits drive at the start of a move so the belt is not
   // engaged at full duty. It has to stay above the feedforward at the floor
