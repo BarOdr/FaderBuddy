@@ -49,6 +49,17 @@ for production purposes.
 
 ### Unreleased
 
+- **Firmware 1.14: a move counts as arrived within 8 ADC counts on every
+  unit.** The characterisation derived this window per unit, from 8 to 20
+  counts; 20 is 5 of the 255 position counts, so quick units could stop
+  visibly short. The upper bound is now 8 too. It is derived at every start
+  from the stored motor data, so no new calibration is needed, and going back
+  to 1.13 brings the old window back. The haptics use the same window: on a
+  unit that had a wider one, notches and detents hold closer to their centre.
+  A unit that cannot stop within 8 counts dithers or runs into the move
+  timeout; for that `MOTORCAL_DEADBAND_HI` can be raised at build time. The
+  rule is in `firmware/src/motorcal_derive.h` with host tests
+  (`test_motorcal_derive`). Not yet tried on hardware.
 - **Firmware 1.13: `HAPTIC_TICKS` (mode 6), an informational tick under the
   hand.** Up to four `REG_LAYER_NOTCHES` positions (count field 1-4) are
   ticks: each time the hand moves the fader across one, one short pulse

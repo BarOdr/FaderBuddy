@@ -29,9 +29,16 @@
 // Time from the carriage reaching the deadband to actually stopping -
 // reaction + detection + coast, not coast alone (see ABOUT_MOTOR_CONTROL.md).
 #define MOTORCAL_STOP_TIME_MS (15)       // ms
-// Bounds on the derived on-target window.
+// Bounds on the derived on-target window. Both are 8, so every unit gets 8: up
+// to 1.13 the upper one was 20, and a quick unit could end a move 5 of the 255
+// position counts off. A unit that cannot stop within 8 shows it as dithering
+// or as moves that run into the timeout; build with a larger
+// MOTORCAL_DEADBAND_HI for it. See "The mechanism sets the minimum deadband"
+// in ABOUT_MOTOR_CONTROL.md.
 #define MOTORCAL_DEADBAND_LO (8)         // ADC counts
-#define MOTORCAL_DEADBAND_HI (20)
+#ifndef MOTORCAL_DEADBAND_HI
+#define MOTORCAL_DEADBAND_HI (8)
+#endif
 
 // The slowest speed the control law asks for, ADC counts/s: 1.25x the jump,
 // for margin above the floor.
